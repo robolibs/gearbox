@@ -161,7 +161,18 @@ fn soil_relief(work: Work, world_xz: vec2<f32>) -> vec2<f32> {
     let broken = 0.65 + 0.7 * soil_value(vec2<f32>(along_m * 2.3, phase * 1.7));
     let clods = soil_clods(world_xz / CLOD_SIZE_M) * 0.7
         + soil_clods(world_xz / (CLOD_SIZE_M * 2.6) + 31.0) * 0.45;
-    let height = LOOSENED_M + RIDGE_HEIGHT_M * (ridge - 0.5) * broken + CLOD_HEIGHT_M * (clods - 0.55);
+    // Ploughs (2) leave deeper furrows, cultivators (3) slightly taller ridges,
+    // mowers (4) and sprayers (5) leave the soil flat.
+    let scale = select(
+        select(
+            select(0.0, 1.15, work.kind == 3u),
+            1.45,
+            work.kind == 2u,
+        ),
+        1.0,
+        work.kind == 1u,
+    );
+    let height = (LOOSENED_M + RIDGE_HEIGHT_M * (ridge - 0.5) * broken + CLOD_HEIGHT_M * (clods - 0.55)) * scale;
     return vec2<f32>(height, ridge);
 }
 

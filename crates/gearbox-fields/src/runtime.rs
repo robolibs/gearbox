@@ -35,6 +35,7 @@ mod tests {
             way_width: None,
             tyre: None,
             friction: None,
+            moisture: None,
             yaw: 0.0,
         }
     }

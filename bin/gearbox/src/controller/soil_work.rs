@@ -77,10 +77,19 @@ pub(super) struct ToolTrack {
     axle: Option<Vec2>,
 }
 
-/// The names a soil-engaging part goes by.
+/// The names a ground-working implement part goes by (discs, tines, plough
+/// shares, mower blades/cutter bars, sprayer booms/nozzles, seed openers).
 fn works_soil(prim_path: &str) -> bool {
     let leaf = prim_path.rsplit('/').next().unwrap_or(prim_path).to_ascii_lowercase();
-    leaf.contains("disc") || leaf.contains("tine") || leaf.contains("share")
+    leaf.contains("disc")
+        || leaf.contains("tine")
+        || leaf.contains("share")
+        || leaf.contains("blade")
+        || leaf.contains("knife")
+        || leaf.contains("cutter")
+        || leaf.contains("nozzle")
+        || leaf.contains("coulter")
+        || leaf.contains("opener")
 }
 
 /// The rate a part turning on `joint` about `axis` (in the joint's frame)
@@ -185,6 +194,10 @@ pub(super) fn record_soil_work(
     children: Query<&Children>,
     transforms: Query<&GlobalTransform>,
     heights: Option<Res<gearbox_fields::CoverHeights>>,
+    weather: Option<Res<crate::environment::WeatherSettings>>,
+    layout: Option<Res<gearbox_fields::FieldLayout>>,
+    worked_cells: Option<Res<gearbox_fields::tillage::WorkedCells>>,
+    mut values: ResMut<crate::services::LinkValues>,
     mut contacts: ResMut<ToolContacts>,
     mut tracks: Local<HashMap<String, ToolTrack>>,
 ) {
@@ -352,16 +365,29 @@ pub(super) fn record_soil_work(
         let mut in_soil = HashMap::new();
         let first = contacts.contacts.len();
         let mut edges = Vec2::new(f32::MAX, f32::MIN);
+        let depth = kind.default_depth_m();
+        let engage_reach = match kind {
+            ToolKind::Mower => 0.35,
+            ToolKind::Sprayer => 1.50,
+            _ => TOUCH_M,
+        };
+        let mut active_width = 0.0f32;
+        let mut engage_bodies: Vec<crate::physics::backend::BodyId> = Vec::new();
         for (index, (_, collider)) in track.parts.iter().enumerate() {
             let place = places[index];
             let Some(bottom) = physics.collider(*collider).map(|collider| collider.aabb().mins.y as f32) else {
                 continue;
             };
             let ground = heights.0.height(place.x, place.y);
-            if bottom - ground > TOUCH_M && !on_ground(&physics, *collider) {
+            if bottom - ground > engage_reach && !on_ground(&physics, *collider) {
                 continue;
             }
             in_soil.insert(*collider, place);
+            if let Some(parent_body) = physics.collider(*collider).and_then(|c| c.parent())
+                && !engage_bodies.contains(&parent_body)
+            {
+                engage_bodies.push(parent_body);
+            }
             if let Some(&(joint, axis, radius)) = track.rolling.get(collider)
                 && let Some(rate) = rolling_rate(&physics, joint, axis, radius)
             {
@@ -375,22 +401,58 @@ pub(super) fn record_soil_work(
             let (low, high) = bands[index];
             let side = (high - low) * 0.5;
             let centre = place - heading * back * 0.5 + axle * side;
+            let patch_w = low + high;
+            active_width += patch_w;
             edges = Vec2::new(edges.x.min(across[index] - low), edges.y.max(across[index] + high));
             contacts.contacts.push(ToolContact {
                 kind,
                 position: Vec3::new(centre.x, ground, centre.y),
                 direction: heading,
                 across: across[index] + side,
-                width: low + high,
+                width: patch_w,
                 edges: Vec2::ZERO,
                 length: back + CUT_M * 2.0,
-                depth: DISC_DEPTH_M,
+                depth,
             });
         }
         // The strip's edges are those of the outermost parts in the soil.
         for contact in &mut contacts.contacts[first..] {
             contact.edges = edges;
         }
+        // Apply physical ASABE soil draft resistance force opposite travel
+        // direction onto the working implement bodies, and publish live
+        // implement work telemetry via LinkValues.
+        let speed_mps = (moved.dot(heading) / dt).abs();
+        let moisture = {
+            let global = weather.as_deref().map_or(0.0, |w| w.soil_moisture);
+            let field = layout
+                .as_deref()
+                .map_or(0.0, |l| l.moisture_at(middle.x, middle.y));
+            global.max(field).clamp(0.0, 1.0)
+        };
+        let draft_n = if active_width > 0.0 && speed_mps >= MOVING_M_S {
+            kind.draft_force_n(active_width, depth, speed_mps, moisture)
+        } else {
+            0.0
+        };
+        if draft_n > 0.0 && !engage_bodies.is_empty() {
+            let per_body = draft_n / engage_bodies.len() as f64;
+            let drag_dir = DVec3::new(-heading.x as f64, 0.0, -heading.y as f64).normalize_or_zero();
+            for body_id in engage_bodies {
+                if let Some(body) = physics.body_mut(body_id)
+                    && body.is_dynamic()
+                {
+                    body.add_force(drag_dir * per_body, true);
+                }
+            }
+        }
+        let worked_area = worked_cells
+            .as_deref()
+            .map_or(0.0, |c| c.worked_area_for(kind) as f64);
+        values.set(&machine.id, "__work", "active", if active_width > 0.0 { 1.0 } else { 0.0 });
+        values.set(&machine.id, "__work", "working_width_m", active_width as f64);
+        values.set(&machine.id, "__work", "draft_force_n", draft_n);
+        values.set(&machine.id, "__work", "worked_area_m2", worked_area);
         // The packer rollers on the soil are turned by it as the discs are.
         for (collider, (joint, axis, radius)) in &track.rollers {
             let Some(bounds) = physics.collider(*collider).map(|c| c.aabb()) else {
@@ -420,9 +482,32 @@ mod tests {
         assert!(works_soil("/robot/chassis/visual_074_centerDiscs_part00/centerDiscs_part00_001"));
         assert!(works_soil("/robot/chassis/extraDisc_001"));
         assert!(works_soil("/robot/left_tine_carrier/tine_04"));
+        assert!(works_soil("/robot/deck/mower_blade_01"));
+        assert!(works_soil("/robot/boom/spray_nozzle_07"));
         assert!(!works_soil("/robot/chassis/frame_beam"));
         // Only the prim's own name counts, not a parent's.
         assert!(!works_soil("/robot/disc_frame/bolt_02"));
+    }
+
+    #[test]
+    fn implement_draft_scales_with_kind_depth_speed_and_moisture() {
+        use gearbox_fields::ToolKind;
+        assert_eq!(ToolKind::of_machine("plough"), Some(ToolKind::Plough));
+        assert_eq!(ToolKind::of_machine("mower"), Some(ToolKind::Mower));
+        assert_eq!(ToolKind::of_machine("sprayer"), Some(ToolKind::Sprayer));
+        assert!(ToolKind::Plough.lifts_soil_relief());
+        assert!(!ToolKind::Mower.lifts_soil_relief());
+        assert!(!ToolKind::Sprayer.lifts_soil_relief());
+
+        let disc_dry = ToolKind::DiscHarrow.draft_force_n(3.0, 0.10, 2.5, 0.0);
+        let disc_wet = ToolKind::DiscHarrow.draft_force_n(3.0, 0.10, 2.5, 1.0);
+        let plough = ToolKind::Plough.draft_force_n(3.0, 0.24, 2.5, 0.0);
+        let mower = ToolKind::Mower.draft_force_n(3.0, 0.02, 2.5, 0.0);
+        let sprayer = ToolKind::Sprayer.draft_force_n(12.0, 0.01, 3.0, 0.0);
+        assert!(disc_wet > disc_dry * 1.3, "wet={disc_wet} dry={disc_dry}");
+        assert!(plough > disc_dry * 4.0, "plough={plough} disc={disc_dry}");
+        assert!(mower > 500.0 && mower < disc_dry);
+        assert_eq!(sprayer, 0.0);
     }
 
     #[test]

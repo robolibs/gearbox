@@ -197,6 +197,14 @@ impl MachineState {
     pub fn yaw_rate(&self) -> f64 {
         self.odom.twist.angular.vz
     }
+
+    /// World-frame ENU pose `[east_m, north_m, up_m, heading_rad]` when published
+    /// by the simulator (heading CCW from East, matching `ondrive` and `draw`).
+    pub fn world_enu(&self) -> Option<[f64; 4]> {
+        let raw = self.props().get("world_enu")?;
+        let mut parts = raw.split_whitespace().filter_map(|p| p.parse::<f64>().ok());
+        Some([parts.next()?, parts.next()?, parts.next()?, parts.next()?])
+    }
 }
 
 /// One link of a machine's tree, answered on `/machines/<machine_id>/links`
@@ -325,6 +333,9 @@ pub struct CameraFrame {
 
 pub const CAMERA_COLOR: u32 = 0;
 pub const CAMERA_DEPTH: u32 = 1;
+/// Per-pixel little-endian `u32` semantic/instance object id (`0` = sky/ground,
+/// `id > 0` = 1-based index into newline-separated `props["labels"]`).
+pub const CAMERA_SEMANTIC: u32 = 2;
 
 /// Bytes of pixel data per chunk, under [`crate::host::MAX_PAYLOAD_BYTES`]
 /// with the header and props.
@@ -362,6 +373,18 @@ impl CameraFrame {
     /// Color chunk pixels as packed RGBA8; empty for a depth chunk.
     pub fn colors(&self) -> Vec<u32> {
         if self.channel != CAMERA_COLOR {
+            return Vec::new();
+        }
+        self.data
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect()
+    }
+
+    /// Semantic chunk pixels as `u32` object ids (`0` = background/ground,
+    /// `1..=N` = 1-based index into `props["labels"]`); empty for other channels.
+    pub fn semantics(&self) -> Vec<u32> {
+        if self.channel != CAMERA_SEMANTIC {
             return Vec::new();
         }
         self.data
@@ -449,6 +472,11 @@ pub mod measurement_kind {
     /// `[temperature °C, relative humidity 0..1, CO2 ppm, O2 kPa, pressure
     /// kPa]` of the air the link is in.
     pub const CLIMATE: u32 = 19;
+    /// Per-pulse semantic/instance labels for a `LidarScan` with matching
+    /// `sample` and `sim_time_s`: `data` holds little-endian `u16` object ids
+    /// (`0` = miss/ground, `1..=N` = 1-based index into newline-separated
+    /// `props["labels"]`), `props` carries `pulse_offset` and `pulse_count`.
+    pub const LIDAR_SEMANTIC: u32 = 20;
 
     /// Values per record.
     pub fn width(kind: u32) -> usize {
@@ -488,6 +516,7 @@ pub mod measurement_kind {
             COPTER => "copter",
             DRAG => "drag",
             CLIMATE => "climate",
+            LIDAR_SEMANTIC => "lidar_semantic",
             _ => "unknown",
         }
     }
@@ -692,5 +721,39 @@ impl AttachmentRecord {
 
     pub fn slave(&self) -> String {
         self.props().get("slave").unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_state_world_enu_parses_valid_and_rejects_bad() {
+        let empty = MachineState::default();
+        assert_eq!(empty.world_enu(), None);
+
+        let valid = MachineState {
+            props: Props::from_pairs(&[("world_enu", "12.5000 -45.2500 1.7500 1.570796")])
+                .into_bytes(),
+            ..Default::default()
+        };
+        let enu = valid.world_enu().expect("valid world_enu");
+        assert!((enu[0] - 12.5).abs() < 1e-6);
+        assert!((enu[1] + 45.25).abs() < 1e-6);
+        assert!((enu[2] - 1.75).abs() < 1e-6);
+        assert!((enu[3] - 1.570796).abs() < 1e-6);
+
+        let partial = MachineState {
+            props: Props::from_pairs(&[("world_enu", "1.0 2.0 3.0")]).into_bytes(),
+            ..Default::default()
+        };
+        assert_eq!(partial.world_enu(), None);
+
+        let bad = MachineState {
+            props: Props::from_pairs(&[("world_enu", "1.0 nope 3.0 0.0")]).into_bytes(),
+            ..Default::default()
+        };
+        assert_eq!(bad.world_enu(), None);
     }
 }

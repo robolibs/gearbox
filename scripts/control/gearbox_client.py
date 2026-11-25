@@ -359,6 +359,19 @@ class MachineState:
     def yaw_rate(self) -> float:
         return self.wz
 
+    @property
+    def world_enu(self) -> tuple[float, float, float, float] | None:
+        """World-frame ENU pose `(east_m, north_m, up_m, heading_rad)` published
+        by Gearbox (heading CCW from East, matching `ondrive` and `gb.draw`)."""
+        raw = unpack_map(self.props).get("world_enu", "")
+        parts = raw.split()
+        if len(parts) != 4:
+            return None
+        try:
+            return (float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]))
+        except ValueError:
+            return None
+
 
 CATEGORY = {"static": 0, "machine": 1, "robot": 1, "variant": 2, "world": 3, "terrain": 4}
 CLOCK_OP = {"get": 0, "pause": 1, "play": 2, "toggle": 3, "shutdown": 4, "step": 5, "speed": 6, "skip": 7}
@@ -453,12 +466,13 @@ class GreenhouseAction:
 
 CAMERA_COLOR = 0
 CAMERA_DEPTH = 1
+CAMERA_SEMANTIC = 2
 
 MEASUREMENT_KIND = {
     "accelerometer": 1, "gyro": 2, "inertial_unit": 3, "compass": 4, "gps": 5,
     "distance": 6, "light": 7, "position": 8, "radar": 9, "touch": 10,
     "receiver": 11, "recognition": 12, "motor": 13, "propeller": 14, "belt": 15,
-    "connector": 16, "copter": 17, "drag": 18, "climate": 19,
+    "connector": 16, "copter": 17, "drag": 18, "climate": 19, "lidar_semantic": 20,
 }
 MEASUREMENT_NAME = {v: k for k, v in MEASUREMENT_KIND.items()}
 MEASUREMENT_WIDTH = {
@@ -711,6 +725,23 @@ class CameraImage:
     max_range_m: float
     data: bytes
     props: dict[str, str] = field(default_factory=dict)
+
+    def semantic_ids(self) -> list[int]:
+        """Per-pixel uint32 semantic/instance ids when `channel == CAMERA_SEMANTIC`."""
+        if self.channel != CAMERA_SEMANTIC:
+            return []
+        n = len(self.data) // 4
+        return list(struct.unpack(f"<{n}I", self.data[: n * 4])) if n else []
+
+    def semantic_labels(self) -> dict[int, str]:
+        """Map of semantic object id -> label parsed from `props['labels']`."""
+        out: dict[int, str] = {}
+        for line in self.props.get("labels", "").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                if k.isdigit():
+                    out[int(k)] = v
+        return out
 
 
 _CAM_HEADER = struct.Struct("<3d12I")
@@ -1135,6 +1166,14 @@ class Gearbox:
     def pause(self) -> ClockState:
         return self.clock("pause")
 
+    def step(self, steps: int = 1) -> ClockState:
+        """Advance the physics clock by an exact number of fixed ticks and pause."""
+        return self.call(self.addr, HOST["clock"], ClockCommand(op=CLOCK_OP["step"], steps=max(1, int(steps))), ClockState)
+
+    def speed(self, rate: float) -> ClockState:
+        """Set world-time rate multiplier relative to physics time."""
+        return self.call(self.addr, HOST["clock"], ClockCommand(op=CLOCK_OP["speed"], value=float(rate)), ClockState)
+
     def clear(self, scope: str = "all", pause_clock: bool = False) -> Status:
         req = ClearRequest(scope=CLEAR_SCOPE[scope], pause_clock=int(pause_clock))
         status = self.call(self.addr, HOST["clear"], req, Status)
@@ -1193,6 +1232,35 @@ class Gearbox:
 
     def load_machine(self, namespace: str, path: str, **kw) -> Status:
         return self.load(namespace, path, category="machine", namespace=namespace, **kw)
+
+    def load_enu(
+        self,
+        id: str,
+        path: str,
+        *,
+        east: float = 0.0,
+        north: float = 0.0,
+        up: float = 0.0,
+        heading_deg: float = 0.0,
+        **kw,
+    ) -> Status:
+        """Load a USD asset using World ENU coordinates (east, north, up, heading CCW from East).
+        Matches `MachineState.world_enu`, `gb.draw`, and `ondrive` without swapping x/z."""
+        return self.load(id, path, x=north, y=up, z=east, yaw_deg=heading_deg, **kw)
+
+    def load_machine_enu(
+        self,
+        namespace: str,
+        path: str,
+        *,
+        east: float = 0.0,
+        north: float = 0.0,
+        up: float = 0.0,
+        heading_deg: float = 0.0,
+        **kw,
+    ) -> Status:
+        """Load a machine using World ENU coordinates (east, north, up, heading CCW from East)."""
+        return self.load_machine(namespace, path, x=north, y=up, z=east, yaw_deg=heading_deg, **kw)
 
     def remove(self, id: str, nonce: str | None = None) -> Status:
         props = {"id": id}
@@ -1366,6 +1434,37 @@ class Machine:
 
     def stop(self) -> Status:
         return self.cmd_vel(0.0, 0.0)
+
+    def brake(self, engaged: bool = True, session: int | None = None) -> Status:
+        """Engage or release active hill-hold braking on the drivetrain.
+
+        When engaged, Ackermann/hydrostat drives actively brake to rest and lock
+        wheel parking holds on slopes instead of coasting in neutral. Any
+        subsequent non-zero `cmd_vel` releases the brake automatically.
+        """
+        sid = self.session if session is None else session
+        req = ControllerCommand(
+            session=sid,
+            value=1.0 if engaged else 0.0,
+            props=pack_map({"drive_brake": "1" if engaged else "0"}),
+        )
+        status = self.gb.call(self.addr, self._topic("cmd"), req, Status)
+        if status.ok or session is not None or self.session == 0:
+            return status
+        if status.code in (CODE_REFUSED, CODE_BUSY):
+            master = status.props.get("attached_to")
+            if master:
+                raise RuntimeError(
+                    f"machine `{self.namespace}` is attached to `{master}`; command it through its master"
+                )
+            self.claim(hold_ms=self._hold_ms, client=self._client)
+            req = ControllerCommand(
+                session=self.session,
+                value=1.0 if engaged else 0.0,
+                props=pack_map({"drive_brake": "1" if engaged else "0"}),
+            )
+            status = self.gb.call(self.addr, self._topic("cmd"), req, Status)
+        return status
 
     def attach(self, slave: str, hitch: str | None = None, coupler: str | None = None,
                teleport: bool = False) -> Status:

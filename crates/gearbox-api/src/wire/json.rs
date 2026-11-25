@@ -969,6 +969,13 @@ fn camera_frame_json(f: &CameraFrame) -> Value {
             "min": finite.iter().copied().fold(f32::INFINITY, f32::min),
             "max": finite.iter().copied().fold(f32::NEG_INFINITY, f32::max),
         });
+    } else if f.channel == CAMERA_SEMANTIC {
+        let ids = f.semantics();
+        let labeled = ids.iter().filter(|&&id| id > 0).count();
+        out["semantic"] = json!({
+            "labeled_pixels": labeled,
+            "total_pixels": ids.len(),
+        });
     }
     out
 }

@@ -55,6 +55,12 @@ pub struct WeatherSettings {
     /// clear Martian sky is 0.3 to 1, a regional storm 2 to 5, the 2018 global
     /// storm reached 10.8. Only a [`SkyKind::Mars`] sky carries dust.
     pub dust_tau: f32,
+    /// Rainfall intensity, 0 dry to 1 heavy downpour (Earth only). Accumulates
+    /// surface moisture over world time and reduces tyre grip on soft soil.
+    pub precipitation: f32,
+    /// Surface soil moisture, 0 bone-dry to 1 saturated mud. Couples directly
+    /// into terrain tyre grip and wheel rut depth.
+    pub soil_moisture: f32,
 }
 
 impl Default for WeatherSettings {
@@ -128,6 +134,8 @@ impl Default for WeatherSettings {
             wind_speed_mps: 4.0,
             wind_gustiness: 0.7,
             dust_tau: angle("GEARBOX_DUST_TAU", 0.4).clamp(0.0, 12.0),
+            precipitation: angle("GEARBOX_RAIN", 0.0).clamp(0.0, 1.0),
+            soil_moisture: angle("GEARBOX_SOIL_MOISTURE", 0.0).clamp(0.0, 1.0),
         }
     }
 }

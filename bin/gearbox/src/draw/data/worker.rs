@@ -440,6 +440,8 @@ impl Worker {
                                     retry = None;
                                 }
                                 mailbox = state.0.lock().unwrap_or_else(|p| p.into_inner());
+                                // Re-check `stop` and any newly queued `prune` before waiting.
+                                continue;
                             }
                             // The newest snapshot with the newest demand answers every request so far.
                             if let Some((_, snapshot)) = mailbox.pending.take() {

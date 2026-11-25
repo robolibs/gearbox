@@ -250,10 +250,14 @@ struct PendingUsdTerrainActivation {
 }
 
 #[derive(Component, Debug, Clone, Copy)]
-struct StaticUsdPhysicsProp {
-    body: BodyId,
-    visual_top_offset_y: f32,
-    frames_alive: u32,
+pub(crate) struct AttachedProp;
+
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct StaticUsdPhysicsProp {
+    pub(crate) body: BodyId,
+    pub(crate) visual_top_offset_y: f32,
+    pub(crate) local_center: Vec3,
+    pub(crate) frames_alive: u32,
 }
 
 #[derive(Resource, Debug, Clone, Copy)]
@@ -277,8 +281,8 @@ struct StaticUsdPropBodies {
 /// `Entity` (not runtime id) so that re-loading an id — a fresh entity — is
 /// reported anew instead of being silently suppressed across script runs.
 #[derive(Resource, Default)]
-struct PublishedUsdPoses {
-    published: std::collections::HashSet<Entity>,
+pub(crate) struct PublishedUsdPoses {
+    pub(crate) published: std::collections::HashSet<Entity>,
 }
 
 const TERRAIN_BOUNDS_SNAP_SETTLE_FRAMES: u32 = 5;
@@ -348,6 +352,7 @@ fn spawn_world(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     render_target: Option<Res<BevyViewportRenderTarget>>,
+    fast_forward: Option<Res<crate::physics::PhysicsFastForward>>,
     sites: Res<crate::globe::Sites>,
 ) {
     let radius = gearbox_globe::Body::active().radius_m() as f32;
@@ -362,11 +367,10 @@ fn spawn_world(
         ..default()
     });
     // The globe itself: a cube-sphere quadtree refined towards the camera with
-    // its heights baked on the GPU. It replaces the painted cap that used to
-    // stand in for it, so the planet carries real ground from orbit down to
-    // the field rather than being a coloured ball behind the one square that
-    // is simulated.
-    commands.queue(spawn_cdlod_planet);
+    // its heights baked on the GPU. Skipped in pure-CPU `--no-render` mode.
+    if !fast_forward.is_some_and(|f| f.0) {
+        commands.queue(spawn_cdlod_planet);
+    }
     let planet_mesh = meshes.add(planet_cap_mesh(radius));
     commands.spawn((
         Name::new("Planet"),
@@ -840,7 +844,7 @@ fn align_new_grounded_usd_bounds_to_terrain(
             );
         }
         if extent.has_scene_root && !extent.has_static_prop_body {
-            let (body, collider) = attach_static_usd_prop_body(
+            let (body, collider, local_center) = attach_static_usd_prop_body(
                 root,
                 &root_transform,
                 root_translation_before_adjustment,
@@ -850,6 +854,7 @@ fn align_new_grounded_usd_bounds_to_terrain(
             commands.entity(root).insert(StaticUsdPhysicsProp {
                 body,
                 visual_top_offset_y: extent.max.y - root_translation_before_adjustment.y,
+                local_center,
                 frames_alive: 0,
             });
             prop_bodies.handles.insert(root, (body, collider));
@@ -949,7 +954,7 @@ fn attach_static_usd_prop_body(
     root_translation_before_adjustment: Vec3,
     extent: &WorldExtent,
     physics: &mut PhysicsWorld,
-) -> (BodyId, ColliderId) {
+) -> (BodyId, ColliderId, Vec3) {
     let center = (extent.min + extent.max) * 0.5;
     let root_pos = root_transform.translation;
     let local_center =
@@ -988,7 +993,7 @@ fn attach_static_usd_prop_body(
         .expect("a capsule always builds");
     physics.entity_to_body.insert(root, body_handle);
     physics.entity_to_collider.insert(root, collider_handle);
-    (body_handle, collider_handle)
+    (body_handle, collider_handle, local_center)
 }
 
 /// Publish the settled world pose of every loader-spawned static USD prop —
@@ -1001,7 +1006,7 @@ fn publish_loaded_usd_poses(
     physics: Res<PhysicsWorld>,
     bus: Option<ResMut<GearboxBus>>,
     mut published: ResMut<PublishedUsdPoses>,
-    props: Query<(Entity, &Name, &Transform, &StaticUsdPhysicsProp)>,
+    props: Query<(Entity, &Name, &Transform, &StaticUsdPhysicsProp), Without<AttachedProp>>,
 ) {
     let Some(mut bus) = bus else {
         return;
@@ -1044,7 +1049,7 @@ fn harvest_bales_on_machine_contact(
     mut physics: ResMut<PhysicsWorld>,
     mut prop_bodies: ResMut<StaticUsdPropBodies>,
     bus: Option<ResMut<GearboxBus>>,
-    bales: Query<(Entity, &Name, &Transform, &StaticUsdPhysicsProp)>,
+    bales: Query<(Entity, &Name, &Transform, &StaticUsdPhysicsProp), Without<AttachedProp>>,
 ) {
     let mut bus = bus;
     let prop_body_handles = prop_bodies
@@ -1104,14 +1109,14 @@ fn parse_loaded_bale_id(name: &str) -> Option<String> {
 }
 
 /// Extract the loader runtime id from a `UsdLoad[<id>]::…` entity name.
-fn parse_loaded_usd_id(name: &str) -> Option<&str> {
+pub(crate) fn parse_loaded_usd_id(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("UsdLoad[")?;
     let end = rest.find(']')?;
     Some(&rest[..end])
 }
 
 fn freeze_settled_static_usd_prop_bodies(
-    mut props: Query<(Entity, &mut StaticUsdPhysicsProp)>,
+    mut props: Query<(Entity, &mut StaticUsdPhysicsProp), Without<AttachedProp>>,
     mut physics: ResMut<PhysicsWorld>,
 ) {
     for (_entity, mut prop) in props.iter_mut() {

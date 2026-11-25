@@ -502,6 +502,20 @@ impl MachineClient<'_> {
         self.call(&self.topic(topics::MACHINE_CMD), cmd)
     }
 
+    /// Engage or release active hill-hold braking on the drive controller.
+    /// While engaged, a zero `cmd_vel` actively brakes to rest and locks the
+    /// parking brake instead of coasting in neutral. Any non-zero `cmd_vel`
+    /// releases the brake automatically.
+    pub fn brake(&self, session: u64, engaged: bool) -> agentio::Result<Status> {
+        let cmd = ControllerCommand {
+            session,
+            value: if engaged { 1.0 } else { 0.0 },
+            props: Props::from_pairs(&[("drive_brake", if engaged { "1" } else { "0" })]).into_bytes(),
+            ..Default::default()
+        };
+        self.command(&cmd)
+    }
+
     pub fn state(&self) -> agentio::Result<Subscriber<Env>> {
         self.subscribe(&self.topic(topics::MACHINE_STATE))
     }

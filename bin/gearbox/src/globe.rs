@@ -461,6 +461,7 @@ fn enter_site(
         world.insert_resource(gearbox_fields::FieldLayout {
             default: home.0.default,
             default_friction: home.0.default_friction,
+            default_moisture: home.0.default_moisture,
             fields,
             ways,
             relief,

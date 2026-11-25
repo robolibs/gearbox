@@ -289,6 +289,8 @@ pub struct SensorSpec {
     /// Camera channels to publish.
     pub color: bool,
     pub depth: bool,
+    /// Per-pixel (camera) or per-pulse (LiDAR) semantic/instance object labels.
+    pub semantic: bool,
     /// Camera recognition: objects in view with image boxes and positions.
     pub recognition: bool,
     /// Distance, touch and radio sub-type.
@@ -362,6 +364,7 @@ impl SensorSpec {
             },
             color: !range_finder,
             depth: true,
+            semantic: false,
             recognition: false,
             variant: match kind {
                 SensorKind::Distance => SensorVariant::Laser,
@@ -1848,6 +1851,9 @@ fn read_sensor(
                 "{prim}: gearbox:sensor columns × rows exceeds {MAX_LIDAR_PULSES} pulses"
             ));
         }
+        if let Some(semantic) = read_bool(stage, prim, "gearbox:sensor:semantic") {
+            spec.semantic = semantic;
+        }
     }
     if kind == SensorKind::Camera {
         for (what, field) in [("width", &mut spec.width), ("height", &mut spec.height)] {
@@ -1883,13 +1889,22 @@ fn read_sensor(
         }
         if let Some(token) = read_token(stage, prim, "gearbox:sensor:channels") {
             match token.as_str() {
-                "color" | "colour" => (spec.color, spec.depth) = (true, false),
-                "depth" => (spec.color, spec.depth) = (false, true),
-                "color_depth" | "colour_depth" => (spec.color, spec.depth) = (true, true),
+                "color" | "colour" => (spec.color, spec.depth, spec.semantic) = (true, false, false),
+                "depth" => (spec.color, spec.depth, spec.semantic) = (false, true, false),
+                "semantic" => (spec.color, spec.depth, spec.semantic) = (false, false, true),
+                "color_depth" | "colour_depth" => (spec.color, spec.depth, spec.semantic) = (true, true, false),
+                "color_semantic" | "colour_semantic" => (spec.color, spec.depth, spec.semantic) = (true, false, true),
+                "depth_semantic" => (spec.color, spec.depth, spec.semantic) = (false, true, true),
+                "color_depth_semantic" | "colour_depth_semantic" | "all" => {
+                    (spec.color, spec.depth, spec.semantic) = (true, true, true)
+                }
                 _ => errors.push(format!(
-                    "{prim}: gearbox:sensor:channels = `{token}` is not color, depth or color_depth"
+                    "{prim}: gearbox:sensor:channels = `{token}` is not color, depth, semantic, color_depth, color_semantic, depth_semantic or color_depth_semantic"
                 )),
             }
+        }
+        if let Some(semantic) = read_bool(stage, prim, "gearbox:sensor:semantic") {
+            spec.semantic = semantic;
         }
         if let Some(recognition) = read_bool(stage, prim, "gearbox:sensor:recognition") {
             spec.recognition = recognition;

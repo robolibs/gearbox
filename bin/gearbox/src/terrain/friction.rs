@@ -7,6 +7,7 @@ struct Attempt {
     colliders: Vec<ColliderId>,
     grid: Arc<HeightGrid>,
     fallback: f64,
+    moisture_step: u32,
     layout: FieldLayout,
 }
 
@@ -24,6 +25,7 @@ pub(super) fn publish(
     terrain: Option<Res<ProceduralTerrain>>,
     layout: Option<Res<FieldLayout>>,
     profiles: Option<Res<FieldProfiles>>,
+    weather: Option<Res<crate::environment::WeatherSettings>>,
     ground: Res<super::GroundColliders>,
     mut physics: ResMut<PhysicsWorld>,
     mut state: Local<Publication>,
@@ -39,6 +41,11 @@ pub(super) fn publish(
         state.attempt = None;
         return;
     };
+    let global_moisture = weather
+        .as_deref()
+        .map_or(0.0, |w| w.soil_moisture)
+        .clamp(0.0, 1.0);
+    let moisture_step = (global_moisture * 50.0).round() as u32;
     let mut colliders: Vec<ColliderId> = ground.0.values().copied().collect();
     colliders.sort();
     let Some(fallback) = colliders
@@ -53,6 +60,7 @@ pub(super) fn publish(
             && last.colliders == colliders
             && Arc::ptr_eq(&last.grid, &terrain.grid)
             && last.fallback == fallback
+            && last.moisture_step == moisture_step
             && (!layout.is_changed() || last.layout == *layout)
     }) && !profiles.is_changed()
     {
@@ -63,6 +71,7 @@ pub(super) fn publish(
         colliders: colliders.clone(),
         grid: terrain.grid.clone(),
         fallback,
+        moisture_step,
         layout: layout.clone(),
     });
     if state
@@ -87,7 +96,7 @@ pub(super) fn publish(
     };
     let result = layout
         .validate(&profiles, domain)
-        .and_then(|()| layout.friction_samples(grid, fallback));
+        .and_then(|()| layout.friction_samples_with_moisture(grid, fallback, global_moisture));
     let values = match result {
         Ok(values) => values,
         Err(error) => {

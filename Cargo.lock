@@ -3989,6 +3989,7 @@ dependencies = [
  "gearbox-planet",
  "glam 0.30.10",
  "half",
+ "libc",
  "mara",
  "molla-compute",
  "molla-core",

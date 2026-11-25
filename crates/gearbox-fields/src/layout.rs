@@ -1006,6 +1006,9 @@ pub struct FieldSpec {
     /// Dimensionless ground friction; absent values inherit the layout default.
     #[serde(default)]
     pub friction: Option<f64>,
+    /// Authored surface moisture in `0.0..=1.0` (0 dry, 1 saturated mud).
+    #[serde(default)]
+    pub moisture: Option<f32>,
     /// Degrees the field's pattern — a concrete yard's slab grid — is turned
     /// about the vertical, counter-clockwise seen from above, as a load's
     /// `yaw_deg`.
@@ -1291,6 +1294,9 @@ pub struct FieldLayout {
     /// Dimensionless background friction; absent values use the ground collider.
     #[serde(default)]
     pub default_friction: Option<f64>,
+    /// Background surface moisture in `0.0..=1.0` (0 dry, 1 saturated mud).
+    #[serde(default)]
+    pub default_moisture: Option<f32>,
     #[serde(default)]
     pub fields: Vec<FieldSpec>,
     /// Roads laid over the fields; the first one a field meets wears it.
@@ -1354,6 +1360,15 @@ impl FieldLayout {
                 return Err("field friction must be finite and non-negative".into());
             }
         }
+        for moisture in self
+            .default_moisture
+            .iter()
+            .chain(self.fields.iter().filter_map(|field| field.moisture.as_ref()))
+        {
+            if !moisture.is_finite() || !(0.0..=1.0).contains(moisture) {
+                return Err("field moisture must be finite and in 0..=1".into());
+            }
+        }
         for (i, field) in self.fields.iter().enumerate() {
             let bounds = field.bounds();
             if field.name.trim().is_empty()
@@ -1410,20 +1425,48 @@ impl FieldLayout {
         Ok(())
     }
 
+    /// Authored surface moisture at world `(x, z)` in `0.0..=1.0`.
+    pub fn moisture_at(&self, x: f32, z: f32) -> f32 {
+        let point = Vec2::new(x, z);
+        self.fields
+            .iter()
+            .find(|field| {
+                point.cmpge(Vec2::from_array(field.min)).all()
+                    && point.cmplt(Vec2::from_array(field.max)).all()
+            })
+            .and_then(|field| field.moisture)
+            .or(self.default_moisture)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    }
+
     /// Row-major world-XZ friction samples, or None when no friction is authored.
     pub fn friction_samples(
         &self,
         grid: &super::HeightGrid,
         fallback: f64,
     ) -> Result<Option<Vec<f64>>, String> {
+        self.friction_samples_with_moisture(grid, fallback, 0.0)
+    }
+
+    /// Row-major world-XZ friction samples coupled with global weather moisture
+    /// (`0.0` dry to `1.0` saturated mud) and per-field moisture zones.
+    pub fn friction_samples_with_moisture(
+        &self,
+        grid: &super::HeightGrid,
+        fallback: f64,
+        global_moisture: f32,
+    ) -> Result<Option<Vec<f64>>, String> {
         if !fallback.is_finite()
             || fallback < 0.0
+            || !global_moisture.is_finite()
+            || !(0.0..=1.0).contains(&global_moisture)
             || !grid.cell.is_finite()
             || grid.cell <= 0.0
             || grid.cols < 2
             || grid.rows < 2
         {
-            return Err("invalid field friction grid or collider friction".into());
+            return Err("invalid field friction grid, moisture, or collider friction".into());
         }
         let domain = FieldBounds {
             min: Vec2::new(grid.min_x, grid.min_z),
@@ -1437,10 +1480,17 @@ impl FieldLayout {
             .checked_mul(grid.rows)
             .filter(|&n| n <= 16_777_216)
             .ok_or("field friction grid exceeds 16 million samples")?;
-        if self.default_friction.is_none() && self.fields.iter().all(|field| field.friction.is_none()) {
+        let has_moisture = global_moisture > 0.0
+            || self.default_moisture.is_some_and(|m| m > 0.0)
+            || self.fields.iter().any(|f| f.moisture.is_some_and(|m| m > 0.0));
+        if !has_moisture
+            && self.default_friction.is_none()
+            && self.fields.iter().all(|field| field.friction.is_none())
+        {
             return Ok(None);
         }
         let default = self.default_friction.unwrap_or(fallback);
+        let default_m = self.default_moisture.unwrap_or(0.0);
         let mut values = Vec::with_capacity(count);
         for row in 0..grid.rows {
             for col in 0..grid.cols {
@@ -1448,15 +1498,21 @@ impl FieldLayout {
                     grid.min_x + col as f32 * grid.cell,
                     grid.min_z + row as f32 * grid.cell,
                 );
-                let friction = self.fields
-                    .iter()
-                    .find(|field| {
-                        point.cmpge(Vec2::from_array(field.min)).all()
-                            && point.cmplt(Vec2::from_array(field.max)).all()
-                    })
-                    .and_then(|field| field.friction)
-                    .unwrap_or(default);
-                values.push(friction);
+                let field = self.fields.iter().find(|field| {
+                    point.cmpge(Vec2::from_array(field.min)).all()
+                        && point.cmplt(Vec2::from_array(field.max)).all()
+                });
+                let base_friction = field.and_then(|f| f.friction).unwrap_or(default);
+                let profile = field.map_or(self.default.as_str(), |f| f.profile.as_str());
+                let local_m = field.and_then(|f| f.moisture).unwrap_or(default_m);
+                let effective_m = local_m.max(global_moisture).clamp(0.0, 1.0) as f64;
+                // Wet concrete loses ~22% grip; saturated soil/mud loses up to ~58% grip.
+                let wet_scale = if profile == "concrete" {
+                    1.0 - 0.22 * effective_m
+                } else {
+                    1.0 - 0.58 * effective_m
+                };
+                values.push((base_friction * wet_scale).max(0.0));
             }
         }
         Ok(Some(values))
@@ -1525,6 +1581,7 @@ impl FieldLayout {
             way_width: None,
             tyre: None,
             friction: self.default_friction,
+            moisture: self.default_moisture,
             yaw: 0.0,
         }
     }

@@ -20,7 +20,8 @@ pub use host::{
 };
 pub use machine::{
     ActuatorCommand, AttachRequest, AttachmentRecord, ClaimRequest, ClaimResponse,
-    ControllerCommand, DetachRequest, CAMERA_CHUNK_BYTES, CAMERA_COLOR, CAMERA_DEPTH, CameraFrame, EmitRequest, LIDAR_CHUNK_PULSES,
+    ControllerCommand, DetachRequest, CAMERA_CHUNK_BYTES, CAMERA_COLOR, CAMERA_DEPTH,
+    CAMERA_SEMANTIC, CameraFrame, EmitRequest, LIDAR_CHUNK_PULSES,
     LidarScan, Measurement, measurement_kind,
     LinkRecord, MachineInfo, MachineState, SessionInfo,
     SessionRef, TwistCmd,

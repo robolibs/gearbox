@@ -48,6 +48,9 @@ pub struct Args {
     /// Render offscreen at WIDTHxHEIGHT with no window, display or compositor
     #[arg(long, value_name = "WxH")]
     headless: Option<String>,
+    /// Run pure-CPU physics lockstep with no GPU or renderer (fast-forward / CI / RL)
+    #[arg(long)]
+    no_render: bool,
     /// Path to the sim binary (else GEARBOX_SIM, config `sim`, this same binary)
     #[arg(long, value_name = "PATH")]
     sim: Option<PathBuf>,
@@ -70,6 +73,11 @@ mod planet_tests {
             assert_eq!(args.world.as_deref(), Some("site.usdz"));
         }
         assert!(Cli::try_parse_from(["gearbox", "run", "--planet", "marz"]).is_err());
+
+        let cli = Cli::try_parse_from(["gearbox", "run", "--no-render", "--detach"]).unwrap();
+        let Command::Run(args) = cli.command else { panic!("expected run"); };
+        assert!(args.no_render);
+        assert!(args.detach);
     }
 }
 
@@ -106,6 +114,9 @@ pub fn run(ctx: &Ctx, args: Args) -> Result<()> {
     }
     if let Some(size) = &args.headless {
         cmd.env("GEARBOX_HEADLESS", size);
+    }
+    if args.no_render {
+        cmd.env("GEARBOX_NO_RENDER", "1");
     }
     let log_path = if args.detach {
         let dir = paths::logs_dir();

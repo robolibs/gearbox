@@ -475,12 +475,22 @@ pub use gearbox_api::PhysicsActive;
 #[derive(bevy::ecs::schedule::ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ControlTick;
 
+/// When present and true (`--no-render`), physics runs in deterministic
+/// fast-forward CPU lockstep: `clock step N` drains up to 256 steps per frame
+/// and free-running ticks step at uncapped CPU speed.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct PhysicsFastForward(pub bool);
+
+/// Max fixed steps executed in a single frame during `--no-render` lockstep.
+const FAST_FORWARD_STEPS_PER_FRAME: u32 = 256;
+
 /// Turn the frame's real time into a whole number of fixed steps; a step
 /// budget runs exactly its ticks and then pauses.
 pub fn plan_physics_steps(
     time: Res<Time>,
     active: Res<PhysicsActive>,
     budget: Option<ResMut<gearbox_api::PhysicsStepBudget>>,
+    fast_forward: Option<Res<PhysicsFastForward>>,
     mut world: ResMut<PhysicsWorld>,
 ) {
     if !active.0 {
@@ -488,14 +498,25 @@ pub fn plan_physics_steps(
         world.pending_steps = 0;
         return;
     }
+    let fast = fast_forward.is_some_and(|f| f.0);
     if let Some(mut budget) = budget
         && let Some(left) = budget.0
     {
-        let steps = left.min(MAX_STEPS_PER_FRAME);
+        let cap = if fast {
+            FAST_FORWARD_STEPS_PER_FRAME
+        } else {
+            MAX_STEPS_PER_FRAME
+        };
+        let steps = left.min(cap);
         budget.0 = (left > steps).then_some(left - steps);
         world.pause_after_steps = budget.0.is_none();
         world.accumulator = 0.0;
         world.pending_steps = steps;
+        return;
+    }
+    if fast {
+        world.accumulator = 0.0;
+        world.pending_steps = 1;
         return;
     }
     let dt = 1.0 / world.step_hz;
@@ -518,6 +539,15 @@ pub fn step_physics(world: &mut World, mut stats: Local<StepStats>) {
     let start = std::time::Instant::now();
     for _ in 0..steps {
         tick(world);
+    }
+    if world
+        .get_resource::<PhysicsFastForward>()
+        .is_some_and(|f| f.0)
+    {
+        let ticks = world.resource::<PhysicsWorld>().ticks;
+        if let Some(mut bus) = world.get_resource_mut::<gearbox_api::GearboxBus>() {
+            bus.physics_steps = ticks;
+        }
     }
     if std::mem::take(&mut world.resource_mut::<PhysicsWorld>().pause_after_steps) {
         world.resource_mut::<PhysicsActive>().0 = false;

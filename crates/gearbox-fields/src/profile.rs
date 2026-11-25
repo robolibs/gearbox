@@ -220,6 +220,58 @@ impl FieldProfiles {
         }
         self.0.insert(profile.name.to_owned(), Arc::new(profile));
     }
+
+    /// Registers the built-in field profile metadata for pure-CPU (`--no-render`)
+    /// physics runs without initializing GPU materials or vegetation shaders.
+    pub fn builtin_headless() -> Self {
+        struct NoopSurface;
+        impl GroundSurface for NoopSurface {
+            fn apply(&self, _commands: &mut Commands, _entity: Entity) {}
+        }
+        fn noop_ground(
+            _world: &mut World,
+            _tracks: Handle<Image>,
+            _wheels: WheelMapParams,
+            _geometry: SurfaceGeometry,
+            _placed: Placed,
+            _work: Handle<Image>,
+        ) -> Arc<dyn GroundSurface> {
+            Arc::new(NoopSurface)
+        }
+        let default_response = WheelResponse {
+            recovery_seconds: 300.0,
+            bend: 0.9,
+            darkening: 0.35,
+            footprint_length: 0.25,
+            tread: true,
+        };
+        let mut profiles = Self::default();
+        for (name, workable) in [
+            ("grassland", false),
+            ("harvested_wheat", true),
+            ("concrete", false),
+            ("ploughed", false),
+            ("dirt", false),
+            ("green-lane", false),
+            ("track", false),
+            ("road", false),
+            ("sand", false),
+            ("mars", false),
+            ("moon", false),
+        ] {
+            profiles.register(FieldProfile {
+                name,
+                wheel_response: default_response,
+                layers: Vec::new(),
+                ground: noop_ground,
+                tread: Vec4::ZERO,
+                surface_tint: Vec4::ONE,
+                soft_border: 0.0,
+                workable,
+            });
+        }
+        profiles
+    }
 }
 
 /// `GEARBOX_VEGETATION_RANGE`: how far vegetation reaches, as a share of the

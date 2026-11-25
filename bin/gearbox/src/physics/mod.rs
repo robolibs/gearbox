@@ -52,7 +52,7 @@ pub use debug::ColliderDebugEnabled;
 pub use gearbox_api::PhysicsActive;
 pub use thread::PhysicsThreadPlugin;
 pub(crate) use thread::{Merge, TickResourcesExt, on_the_thread, physics_on_the_frame};
-pub use world::{AuthoredDrive, ControlTick, PhysicsWorld, step_physics};
+pub use world::{AuthoredDrive, ControlTick, PhysicsFastForward, PhysicsWorld, step_physics};
 #[cfg(test)]
 pub use world::plan_physics_steps;
 pub(crate) use world::HitchHold;
@@ -97,13 +97,13 @@ impl Plugin for PhysicsPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (
-                    writeback::writeback_transforms
-                        .in_set(PhysicsWriteback)
-                        .before(bevy::transform::TransformSystems::Propagate),
-                    debug::draw_collider_gizmos,
-                ),
+                writeback::writeback_transforms
+                    .in_set(PhysicsWriteback)
+                    .before(bevy::transform::TransformSystems::Propagate),
             );
+        if app.get_sub_app(bevy::render::RenderApp).is_some() {
+            app.add_systems(PostUpdate, debug::draw_collider_gizmos);
+        }
         let backend = app.world().resource::<PhysicsWorld>().name();
         app.insert_resource(PhysicsBackendName(backend));
         app.add_systems(Update, fem::advance_islands.after(world::step_physics));

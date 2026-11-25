@@ -335,6 +335,7 @@ fn drain_service_commands(
             continue;
         };
         let mut keep = Vec::new();
+        let mut explicit_brake_this_frame = false;
         for cmd in agent.commands.drain(..) {
             let mut props: HashMap<String, String> = cmd.props().iter().into_iter().collect();
             if props.contains_key("tool") {
@@ -342,6 +343,12 @@ fn drain_service_commands(
                 continue;
             }
             let value = num(&props, "value").unwrap_or(cmd.value);
+            if let Some(raw_brake) = props.get("drive_brake") {
+                let engaged = numeric(raw_brake).unwrap_or(value) >= 0.5;
+                values.set(&machine.id, "__drive", "brake", if engaged { 1.0 } else { 0.0 });
+                explicit_brake_this_frame = true;
+                continue;
+            }
             if let Some(scope) = props.get("tyre_pressure_scope") {
                 if let Err(error) = crate::controller::wheel_forces::set_pressure_group(machine, &mut values, scope, value) {
                     warn!("gearbox-services: pressure request rejected for {machine_id}: {error}");
@@ -423,6 +430,15 @@ fn drain_service_commands(
             service.0.entry(key).or_default().extend(props);
         }
         agent.commands = keep;
+        // Any non-zero drive twist automatically releases an explicit active brake.
+        if !explicit_brake_this_frame
+            && values.get(&machine.id, "__drive", "brake").is_some_and(|v| v >= 0.5)
+        {
+            let tw = agent.twist();
+            if tw.linear.vx.abs() >= 0.05 || tw.angular.vz.abs() >= 0.02 || tw.angular.vy.abs() >= 0.02 {
+                values.set(&machine.id, "__drive", "brake", 0.0);
+            }
+        }
     }
 }
 

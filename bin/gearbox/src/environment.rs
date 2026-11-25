@@ -111,6 +111,17 @@ pub fn apply_weather_requests(
                 "wind_heading_deg" => settings.wind_heading_deg = value.rem_euclid(360.0),
                 "wind_gustiness" => settings.wind_gustiness = value.clamp(0.0, 1.0),
                 "haze_km" => settings.haze_visibility_km = value.clamp(0.5, 200.0),
+                "rain" | "precipitation" if settings.sky_kind == bevy_weather::SkyKind::Earth => {
+                    settings.precipitation = value.clamp(0.0, 1.0);
+                    if settings.precipitation > 0.0 && settings.clouds.clouds_coverage < 0.75 {
+                        settings.clouds.clouds_coverage =
+                            (0.55 + 0.45 * settings.precipitation).clamp(0.0, 1.0);
+                    }
+                }
+                "rain" | "precipitation" => warn!("weather: this planet carries no rain"),
+                "soil_moisture" | "moisture" => {
+                    settings.soil_moisture = value.clamp(0.0, 1.0);
+                }
                 other => warn!("weather: unknown key `{other}`"),
             }
         }
@@ -130,17 +141,44 @@ pub fn report_weather(settings: Res<WeatherSettings>, mut report: ResMut<gearbox
         ("wind_heading_deg", &value(settings.wind_heading_deg)),
         ("wind_gustiness", &value(settings.wind_gustiness)),
         ("haze_km", &value(settings.haze_visibility_km)),
+        ("precipitation", &value(settings.precipitation)),
+        ("soil_moisture", &value(settings.soil_moisture)),
     ]);
 }
 
 /// The calendar follows world time, and the clock reports where it stands.
+/// Rain wets the soil and dry sun/wind slowly evaporates it back out.
 pub fn advance_sun(
     step: Res<WorldStep>,
     mut settings: ResMut<WeatherSettings>,
     mut clock: ResMut<gearbox_api::WorldClock>,
 ) {
-    if step.seconds > 0.0 && settings.bypass_change_detection().advance_clock(step.seconds) {
-        settings.set_changed();
+    if step.seconds > 0.0 {
+        let mut changed = settings.bypass_change_detection().advance_clock(step.seconds);
+        if settings.sky_kind == bevy_weather::SkyKind::Earth {
+            let dt = step.seconds as f32;
+            let rain = settings.precipitation.clamp(0.0, 1.0);
+            let prev = settings.soil_moisture;
+            let next = if rain > 0.0 {
+                // Heavy rain saturates topsoil in ~300 simulated seconds.
+                (prev + rain * (dt / 300.0)).min(1.0)
+            } else if prev > 0.0 {
+                // Dry air + wind evaporates topsoil moisture slowly (~1 hour).
+                let dry_rate = (1.0 + 0.05 * settings.wind_speed_mps) / 3600.0;
+                (prev - dry_rate * dt).max(0.0)
+            } else {
+                prev
+            };
+            if (next - prev).abs() >= 1e-4 {
+                settings.bypass_change_detection().soil_moisture = next;
+                if ((next * 50.0).round() - (prev * 50.0).round()).abs() >= 1.0 {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            settings.set_changed();
+        }
     }
     clock.hour = settings.calendar.hour;
     clock.day = settings.calendar.day as u32;
@@ -189,7 +227,7 @@ fn fields_for(body: gearbox_globe::Body) -> gearbox_fields::FieldsPlugin {
     if body == gearbox_globe::Body::Earth { return gearbox_fields::FieldsPlugin::default(); }
     gearbox_fields::FieldsPlugin {
         layout: gearbox_fields::FieldLayout {
-            default: body.name().into(), default_friction: Some(0.75), fields: Vec::new(), ways: Vec::new(), relief: Vec::new(),
+            default: body.name().into(), default_friction: Some(0.75), default_moisture: None, fields: Vec::new(), ways: Vec::new(), relief: Vec::new(),
         },
         grass_density: 0.0, stubble_density: 0.0, concrete_weed_density: 0.0,
     }

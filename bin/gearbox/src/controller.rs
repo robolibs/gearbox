@@ -1087,7 +1087,14 @@ fn apply_builtin_ackermann_cmd_vel(
                 continue;
             };
             let dt = dt as f32;
-            let requested = commands.cmd_vel.get(&key).copied().unwrap_or_default();
+            let brake_requested = link_values
+                .get(&machine.id, "__drive", "brake")
+                .is_some_and(|v| v >= 0.5);
+            let requested = if brake_requested {
+                CmdVel::default()
+            } else {
+                commands.cmd_vel.get(&key).copied().unwrap_or_default()
+            };
             let cmd = stable_cmd_vel(&key, requested, dt, &mut runtime);
             let Some(body_path) = controller.body.as_ref().or(machine.body.as_ref()) else {
                 continue;
@@ -1232,8 +1239,11 @@ fn apply_builtin_ackermann_cmd_vel(
             let neutral = requested.linear_mps.abs() < COAST_DEADBAND_MPS
                 && requested.angular_rps.abs() < COAST_DEADBAND_RPS;
             let rolling = forward_mps.abs() > PARKED_MPS;
-            // A servo-driven machine brakes to rest on a zero command instead.
-            let coasting = neutral && rolling && controller.zero_command.as_deref() != Some("brake");
+            // A servo-driven machine — or any machine with an explicit active
+            // brake command — brakes to rest on a zero command instead of coasting.
+            let braking =
+                neutral && (controller.zero_command.as_deref() == Some("brake") || brake_requested);
+            let coasting = neutral && rolling && !braking;
             // Only a machine that has actually come to rest is held; held while
             // it still rolls, the hold is a handbrake slammed on at speed.
             let parked = neutral && !rolling;
@@ -1400,6 +1410,7 @@ fn apply_builtin_diff_drive_cmd_vel(
     active: Res<gearbox_api::PhysicsActive>,
     index: Res<PrimIndex>,
     mut physics: ResMut<crate::physics::PhysicsWorld>,
+    link_values: Res<crate::services::LinkValues>,
 ) {
     if !active.0 || inventory.machines.is_empty() {
         return;
@@ -1420,7 +1431,14 @@ fn apply_builtin_diff_drive_cmd_vel(
                 continue;
             };
             let dt = dt as f32;
-            let requested = commands.cmd_vel.get(&key).copied().unwrap_or_default();
+            let brake_requested = link_values
+                .get(&machine.id, "__drive", "brake")
+                .is_some_and(|v| v >= 0.5);
+            let requested = if brake_requested {
+                CmdVel::default()
+            } else {
+                commands.cmd_vel.get(&key).copied().unwrap_or_default()
+            };
             let cmd = stable_cmd_vel(&key, requested, dt, &mut runtime);
             let Some(body_path) = controller.body.as_ref().or(machine.body.as_ref()) else {
                 continue;
@@ -2534,6 +2552,8 @@ fn record_wheel_tracks(
     mut contacts: ResMut<gearbox_fields::WheelContacts>,
     mut values: ResMut<crate::services::LinkValues>,
     runtime: Res<ControllerRuntimeState>,
+    weather: Option<Res<crate::environment::WeatherSettings>>,
+    layout: Option<Res<gearbox_fields::FieldLayout>>,
 ) {
     if !active.0 {
         return;
@@ -2623,13 +2643,34 @@ fn record_wheel_tracks(
             let slope = terrain_normal(hub.x, hub.z);
             let down = (axle_dir * axle_dir.dot(slope) - slope).normalize_or(Vec3::NEG_Y);
             let rim = hub + down * radius as f32;
-            let ground = crate::world::terrain_height_m(rim.x, rim.z);
-            if rim.y - ground > WHEEL_PRESS_REACH_M {
-                continue;
-            }
-            let contact_point = Vec3::new(rim.x, ground, rim.z);
-            // The tyre's width as it lies on the ground, seen from above.
-            let laid_width = width as f32 * Vec2::new(axle_dir.x, axle_dir.z).length();
+            let contact_point = if let Some(output) = tyre.filter(|o| o.in_contact) {
+                let (_, cp) = crate::globe::site_local(
+                    output.contact_point.x,
+                    output.contact_point.y,
+                    output.contact_point.z,
+                );
+                Vec3::new(cp[0] as f32, cp[1] as f32, cp[2] as f32)
+            } else {
+                let ground = crate::world::terrain_height_m(rim.x, rim.z);
+                if rim.y - ground > WHEEL_PRESS_REACH_M {
+                    continue;
+                }
+                Vec3::new(rim.x, ground, rim.z)
+            };
+            let moisture = {
+                let global = weather.as_deref().map_or(0.0, |w| w.soil_moisture);
+                let field = layout
+                    .as_deref()
+                    .map_or(0.0, |l| l.moisture_at(contact_point.x, contact_point.z));
+                global.max(field).clamp(0.0, 1.0)
+            };
+            // Wet/muddy ground deepens and darkens wheel ruts.
+            let scrub = scrub * (1.0 + 0.85 * moisture);
+            // The tyre's contact width (from pressure patch when available, else geometric width).
+            let laid_width = tyre
+                .and_then(|out| out.pressure)
+                .map(|p| p.patch_width as f32)
+                .unwrap_or_else(|| width as f32 * Vec2::new(axle_dir.x, axle_dir.z).length());
             let axle = Vec2::new(axle_world.x as f32, axle_world.z as f32).normalize_or(Vec2::X);
             let mut roll = axle.perp();
             let velocity = Vec2::new(body.linvel().x as f32, body.linvel().z as f32);
@@ -5208,6 +5249,10 @@ fn publish_machine_controller_states(
         // `roll_rad`, `pitch_rad`, and every body-frame twist/IMU field
         // below (already X-forward, Z-up-yaw) need no change at all — only
         // the world-frame point and quaternion do.
+        // Preserve site-frame World ENU (East, North, Up, heading CCW from East)
+        // before re-anchoring `odom` into the machine's own spawn datum so
+        // multi-robot controllers can read authoritative world coordinates directly.
+        let (world_pos, world_heading) = (position, heading);
         // What is reported is the pose in the machine's own fixed datum, worked out
         // from where it truly is on Earth: the frame it is simulated in never shows.
         let place = crate::globe::earth_place(region, position);
@@ -5222,6 +5267,14 @@ fn publish_machine_controller_states(
             _ => (position, heading),
         };
         let ros_point = Point::new(position[2], position[0], position[1]);
+        props.push((
+            "world_enu".into(),
+            format!(
+                "{:.4} {:.4} {:.4} {:.6}",
+                world_pos[2], world_pos[0], world_pos[1], world_heading
+            )
+            .into(),
+        ));
         if let Some(place) = &place {
             let anchor = own.unwrap_or(place.datum);
             props.extend([

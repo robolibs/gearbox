@@ -22,7 +22,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use gearbox_api::datapod::robot::Imu;
 use gearbox_api::datapod::{Acceleration, Quaternion, Velocity};
 use gearbox_api::{
-    CAMERA_COLOR, CAMERA_DEPTH, CameraFrame, GearboxBus, LidarScan, Props,
+    CAMERA_COLOR, CAMERA_DEPTH, CAMERA_SEMANTIC, CameraFrame, GearboxBus, LidarScan, Props,
     measurement_kind,
 };
 use molla_compute::{AdapterInfo, Engine};
@@ -492,12 +492,12 @@ fn molla_color(spec: &SensorSpec) -> bool {
 }
 
 /// Channels the Molla trace of a camera link reads back, in order:
-/// recognition needs depth and shape indices.
+/// recognition needs depth and shape indices; semantic needs shape indices.
 fn camera_channels(spec: &SensorSpec) -> Vec<CameraChannels> {
     [
         (molla_color(spec), CameraChannels::COLOR),
         (spec.depth || spec.recognition, CameraChannels::DEPTH),
-        (spec.recognition, CameraChannels::SHAPE_INDEX),
+        (spec.recognition || spec.semantic, CameraChannels::SHAPE_INDEX),
     ]
     .into_iter()
     .filter(|(wanted, _)| *wanted)
@@ -520,10 +520,27 @@ pub fn camera_chunks(
     pixels: &[u8],
     send: &mut dyn FnMut(&CameraFrame) -> bool,
 ) -> bool {
+    let props = Props::from_pairs(&[("name", name)]).into_bytes();
+    camera_chunks_with_props(
+        link_index, spec, sim_time, stamp_ms, sample, channel, pixels, &props, send,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn camera_chunks_with_props(
+    link_index: u32,
+    spec: &SensorSpec,
+    sim_time: f64,
+    stamp_ms: u32,
+    sample: u64,
+    channel: u32,
+    pixels: &[u8],
+    props: &[u8],
+    send: &mut dyn FnMut(&CameraFrame) -> bool,
+) -> bool {
     let (width, height) = (spec.width, spec.height);
     let rows_per_chunk = CameraFrame::chunk_rows(width);
     let row_bytes = width as usize * 4;
-    let props = Props::from_pairs(&[("name", name)]).into_bytes();
     let mut delivered = true;
     for row_offset in (0..height).step_by(rows_per_chunk as usize) {
         let rows = rows_per_chunk.min(height - row_offset);
@@ -541,11 +558,33 @@ pub fn camera_chunks(
             stamp_ms,
             sample: sample as u32,
             data: pixels[first..first + rows as usize * row_bytes].to_vec(),
-            props: props.clone(),
+            props: props.to_vec(),
         };
         delivered &= send(&wire);
     }
     delivered
+}
+
+/// Compact newline-separated label table (`id=label`) for only the objects
+/// actually observed in a semantic camera frame or LiDAR sweep.
+fn compact_semantic_labels(observed: &HashSet<u32>, labels: &[String]) -> String {
+    let mut ids: Vec<u32> = observed.iter().copied().filter(|&id| id > 0).collect();
+    ids.sort_unstable();
+    let mut out = String::new();
+    for id in ids {
+        let name = labels
+            .get(id.saturating_sub(1) as usize)
+            .map(String::as_str)
+            .unwrap_or("");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{id}={name}"));
+        if out.len() >= 4096 {
+            break;
+        }
+    }
+    out
 }
 
 struct Pending {
@@ -560,6 +599,7 @@ enum PendingKind {
     },
     Lidar {
         scans: Vec<PendingScan>,
+        objects: Arc<SceneObjects>,
     },
     /// Generic ray sensors (distance, light, radar) evaluated asynchronously on GPU.
     GenericRays {
@@ -589,10 +629,12 @@ struct PendingScan {
     capture: Option<crate::sensor_capture::CapturePose>,
 }
 
-/// `<machine>:<body prim>` for machine parts, the body prim otherwise.
+/// `<machine>:<body prim>` for machine parts, runtime id for loaded USD props,
+/// or the body prim path otherwise.
 fn part_label(
     entity: Entity,
     sensor_labels: &Query<&SensorLabel>,
+    names: &Query<&Name>,
     parents: &Query<&ChildOf>,
     prims: &Query<(Entity, &UsdPrimRef)>,
     physics: &PhysicsWorld,
@@ -605,6 +647,11 @@ fn part_label(
         .chain(parents.iter_ancestors(entity))
         .find(|e| physics.entity_to_body.contains_key(e))
         .unwrap_or(entity);
+    if let Ok(name) = names.get(body)
+        && let Some(id) = crate::world::parse_loaded_usd_id(name.as_str())
+    {
+        return Some(id.to_string());
+    }
     let path = prims.get(body).ok()?.1.path.to_string();
     let machine = inventory.holding(entity, prims, parents);
     Some(machine.map_or_else(|| path.clone(), |m| format!("{}:{path}", m.id)))
@@ -623,9 +670,10 @@ pub(crate) fn run_machine_sensors(
     queue: Option<Res<RenderQueue>>,
     adapter: Option<Res<RenderAdapterInfo>>,
     prims: Query<(Entity, &UsdPrimRef)>,
-    (parents, sensor_labels, radar_rcs, air, prim_index): (
+    (parents, sensor_labels, names, radar_rcs, air, prim_index): (
         Query<&ChildOf>,
         Query<&SensorLabel>,
+        Query<&Name>,
         Query<&RadarCrossSection>,
         Option<Res<crate::sensor_generic::AirField>>,
         Res<PrimIndex>,
@@ -653,6 +701,7 @@ pub(crate) fn run_machine_sensors(
         part_label(
             entity,
             &sensor_labels,
+            &names,
             &parents,
             &prims,
             &physics,
@@ -1394,9 +1443,10 @@ impl Rig {
             .map(|h| h.to_bits())
             .collect();
         let (mut joints, mut targets) = (HashMap::new(), Vec::new());
-        let recognition = valid_mounts
-            .iter()
-            .any(|m| m.spec.kind == SensorKind::Camera && m.spec.recognition);
+        let recognition = valid_mounts.iter().any(|m| {
+            (m.spec.kind == SensorKind::Camera && (m.spec.recognition || m.spec.semantic))
+                || (m.spec.kind == SensorKind::Lidar && m.spec.semantic)
+        });
         let mut objects = SceneObjects::default();
         physics.with_molla_scene(&mut |rigid| {
             if recognition {
@@ -2159,6 +2209,7 @@ impl Rig {
                     sim_time,
                     kind: PendingKind::Lidar {
                         scans: pending_scans,
+                        objects: self.objects.clone(),
                     },
                 }),
                 None => self.stats.dropped += 1,
@@ -2214,7 +2265,7 @@ impl Rig {
                 let pixels = layout.pixels.clone();
                 let color = molla_color(&spec);
                 let has_depth = spec.depth || spec.recognition;
-                let has_shape = spec.recognition;
+                let has_shape = spec.recognition || spec.semantic;
                 let ann_pos = ann_entries
                     .iter()
                     .position(|&(c, m)| c == cam_idx && m == mount);
@@ -2444,6 +2495,37 @@ impl Rig {
                             CAMERA_DEPTH, &bytes, &mut send,
                         );
                     }
+                    if spec.semantic && has_shape {
+                        let mut observed = HashSet::new();
+                        let mut bytes = Vec::with_capacity(pixels * 4);
+                        for &shape in &shapes {
+                            let obj_id = objects
+                                .shapes
+                                .get(shape as usize)
+                                .copied()
+                                .flatten()
+                                .map_or(0u32, |id| id + 1);
+                            if obj_id > 0 {
+                                observed.insert(obj_id);
+                            }
+                            bytes.extend_from_slice(&obj_id.to_le_bytes());
+                        }
+                        let labels = compact_semantic_labels(&observed, &objects.labels);
+                        let sem_props =
+                            Props::from_pairs(&[("name", name.as_str()), ("labels", &labels)])
+                                .into_bytes();
+                        delivered &= camera_chunks_with_props(
+                            link_index,
+                            &spec,
+                            pending.sim_time,
+                            stamp_ms,
+                            sample,
+                            CAMERA_SEMANTIC,
+                            &bytes,
+                            &sem_props,
+                            &mut send,
+                        );
+                    }
                     if spec.recognition {
                         let seen = match ann_counts {
                             Some(c) if c.visible_instances == 0 => Vec::new(),
@@ -2546,7 +2628,7 @@ impl Rig {
                         mount.record(delivered, 1);
                     }
                 }
-                PendingKind::Lidar { scans } => {
+                PendingKind::Lidar { scans, objects } => {
                     let points: Vec<MVec3> = frame.channel(0).unwrap_or_default();
                     let distances: Vec<f64> = frame.channel(1).unwrap_or_default();
                     let shapes: Vec<i32> = frame.channel(2).unwrap_or_default();
@@ -2558,9 +2640,16 @@ impl Rig {
                         {
                             continue;
                         }
+                        let want_semantic = self.mounts[scan.mount].resolved.spec.semantic;
                         let inverse = scan.world.inverse();
                         let mut ranges = Vec::with_capacity(scan.ray_count);
                         let mut local = Vec::with_capacity(scan.ray_count);
+                        let mut sem_ids: Vec<u16> = if want_semantic {
+                            Vec::with_capacity(scan.ray_count)
+                        } else {
+                            Vec::new()
+                        };
+                        let mut observed = HashSet::new();
                         let mut hits = 0u32;
                         for i in range {
                             if shapes[i] >= 0 && distances[i].is_finite() {
@@ -2568,9 +2657,24 @@ impl Rig {
                                 let p = inverse.transform_point(points[i]);
                                 ranges.push(distances[i] as f32);
                                 local.push([p.x as f32, p.y as f32, p.z as f32]);
+                                if want_semantic {
+                                    let obj_id = objects
+                                        .shapes
+                                        .get(shapes[i] as usize)
+                                        .copied()
+                                        .flatten()
+                                        .map_or(0u32, |id| id + 1);
+                                    if obj_id > 0 {
+                                        observed.insert(obj_id);
+                                    }
+                                    sem_ids.push(obj_id.min(u16::MAX as u32) as u16);
+                                }
                             } else {
                                 ranges.push(f32::INFINITY);
                                 local.push([f32::NAN; 3]);
+                                if want_semantic {
+                                    sem_ids.push(0);
+                                }
                             }
                         }
                         let mount = &mut self.mounts[scan.mount];
@@ -2612,6 +2716,40 @@ impl Rig {
                             };
                             wire.set_points(chunk_points);
                             delivered &= sink(&mount.name, SensorReading::Lidar(&wire));
+                        }
+                        if want_semantic && !sem_ids.is_empty() {
+                            const SEM_CHUNK_PULSES: usize = 4096;
+                            let labels = compact_semantic_labels(&observed, &objects.labels);
+                            for (chunk, ids) in sem_ids.chunks(SEM_CHUNK_PULSES).enumerate() {
+                                let offset = chunk * SEM_CHUNK_PULSES;
+                                let mut data = Vec::with_capacity(ids.len() * 2);
+                                for &id in ids {
+                                    data.extend_from_slice(&id.to_le_bytes());
+                                }
+                                let is_last = offset + ids.len() >= sem_ids.len();
+                                let mut sem_props = Props::from_pairs(&[
+                                    ("name", mount.name.as_str()),
+                                    ("pulse_offset", &offset.to_string()),
+                                    ("pulse_count", &ids.len().to_string()),
+                                    ("total_pulses", &sem_ids.len().to_string()),
+                                ]);
+                                if is_last && !labels.is_empty() {
+                                    sem_props.set("labels", &labels);
+                                }
+                                let reading = gearbox_api::Measurement {
+                                    sim_time_s: pending.sim_time,
+                                    link_index: mount.resolved.link as u32,
+                                    kind: measurement_kind::LIDAR_SEMANTIC,
+                                    stamp_ms,
+                                    sample: scan.sample as u32,
+                                    count: ids.len() as u32,
+                                    _pad: 0,
+                                    values: Vec::new(),
+                                    data,
+                                    props: sem_props.into_bytes(),
+                                };
+                                delivered &= sink(&mount.name, SensorReading::Measurement(&reading));
+                            }
                         }
                         self.stats.frames += 1;
                         mount.record(delivered, hits);
@@ -3586,15 +3724,80 @@ mod tests {
         let label = world
             .run_system_once(
                 move |labels: Query<&SensorLabel>,
+                      names: Query<&Name>,
                       parents: Query<&ChildOf>,
                       prims: Query<(Entity, &UsdPrimRef)>,
                       physics: Res<PhysicsWorld>,
                       inventory: Res<ControllerInventory>| {
-                    part_label(part, &labels, &parents, &prims, &physics, &inventory)
+                    part_label(part, &labels, &names, &parents, &prims, &physics, &inventory)
                 },
             )
             .unwrap();
         assert_eq!(label.as_deref(), Some("percy:/Fleet/Percy/body"));
+
+        // Loaded static USD props resolve to their runtime id for semantic labeling.
+        let prop = world.spawn(Name::new("UsdLoad[hay_4]::root")).id();
+        let prop_handle = world
+            .resource_mut::<PhysicsWorld>()
+            .insert_body(BodyDesc::dynamic());
+        world
+            .resource_mut::<PhysicsWorld>()
+            .entity_to_body
+            .insert(prop, prop_handle);
+        let prop_label = world
+            .run_system_once(
+                move |labels: Query<&SensorLabel>,
+                      names: Query<&Name>,
+                      parents: Query<&ChildOf>,
+                      prims: Query<(Entity, &UsdPrimRef)>,
+                      physics: Res<PhysicsWorld>,
+                      inventory: Res<ControllerInventory>| {
+                    part_label(prop, &labels, &names, &parents, &prims, &physics, &inventory)
+                },
+            )
+            .unwrap();
+        assert_eq!(prop_label.as_deref(), Some("hay_4"));
+    }
+
+    #[test]
+    fn semantic_camera_chunks_and_compact_label_table_roundtrip() {
+        let mut observed = HashSet::new();
+        observed.insert(0);
+        observed.insert(2);
+        observed.insert(1);
+        let labels = vec!["hay_4".to_string(), "fendt1:/robot/chassis".to_string()];
+        assert_eq!(
+            compact_semantic_labels(&observed, &labels),
+            "1=hay_4\n2=fendt1:/robot/chassis"
+        );
+        let mut spec = crate::links::SensorSpec::defaults(crate::links::SensorKind::Camera, false);
+        spec.width = 4;
+        spec.height = 2;
+        spec.semantic = true;
+        assert!(camera_channels(&spec).contains(&CameraChannels::SHAPE_INDEX));
+        let ids: Vec<u32> = vec![0, 1, 1, 2, 0, 0, 2, 0];
+        let bytes: Vec<u8> = ids.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let props = Props::from_pairs(&[("name", "front_cam"), ("labels", "1=hay_4\n2=fendt1")]).into_bytes();
+        let mut frames = Vec::new();
+        let ok = camera_chunks_with_props(
+            0,
+            &spec,
+            1.5,
+            1500,
+            7,
+            CAMERA_SEMANTIC,
+            &bytes,
+            &props,
+            &mut |frame| {
+                frames.push(frame.clone());
+                true
+            },
+        );
+        assert!(ok);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].channel, CAMERA_SEMANTIC);
+        assert_eq!(frames[0].semantics(), ids);
+        assert_eq!(frames[0].props().get("labels").as_deref(), Some("1=hay_4\n2=fendt1"));
     }
 
     #[test]

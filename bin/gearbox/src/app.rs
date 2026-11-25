@@ -163,7 +163,7 @@ fn log_render_adapter(adapter: Option<Res<bevy::render::renderer::RenderAdapterI
     }
 }
 
-fn projection_budget_from_env() -> usd_bevy::UsdProjectionBudget {
+pub(crate) fn projection_budget_from_env() -> usd_bevy::UsdProjectionBudget {
     const DEFAULT_MS: u64 = 0;
     let millis = std::env::var("GEARBOX_PROJECTION_BUDGET_MS")
         .ok()

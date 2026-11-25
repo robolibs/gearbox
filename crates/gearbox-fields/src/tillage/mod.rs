@@ -20,25 +20,76 @@ use bevy::render::extract_resource::ExtractResource;
 
 /// What cut the ground. Kept in four bits of the work map, nought for ground
 /// no tool has touched.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolKind {
     /// Gangs of concave discs: shallow, leaves the soil in low ridges a disc
     /// spacing apart and broken into clods, with some straw left on top.
     DiscHarrow,
+    /// Moldboard plough or subsoiler: deep inverted furrow ridges and high draft.
+    Plough,
+    /// Tine cultivator / chisel tiller: medium-depth loosened soil strips.
+    Cultivator,
+    /// Mower / cutter / combine header: cuts grass/crop swath cleanly without
+    /// churning topsoil into clods.
+    Mower,
+    /// Sprayer / spreader / seeder drill: marks treated or seeded passes.
+    Sprayer,
 }
 
 impl ToolKind {
     /// The tool a machine of this `gearbox:machine:kind` works the ground as.
     pub fn of_machine(kind: &str) -> Option<Self> {
-        match kind {
+        match kind.to_ascii_lowercase().as_str() {
             "disc_harrow" | "disc" | "harrow" | "short_disc" => Some(Self::DiscHarrow),
+            "plough" | "plow" | "moldboard" | "subsoiler" => Some(Self::Plough),
+            "cultivator" | "tiller" | "chisel" => Some(Self::Cultivator),
+            "mower" | "cutter" | "swather" | "combine" | "harvester" | "header" => Some(Self::Mower),
+            "sprayer" | "spreader" | "seeder" | "planter" | "drill" => Some(Self::Sprayer),
             _ => None,
         }
     }
 
-    fn code(self) -> u16 {
+    pub fn code(self) -> u16 {
         match self {
             Self::DiscHarrow => 1,
+            Self::Plough => 2,
+            Self::Cultivator => 3,
+            Self::Mower => 4,
+            Self::Sprayer => 5,
+        }
+    }
+
+    /// Default working depth in metres for this implement kind.
+    pub fn default_depth_m(self) -> f32 {
+        match self {
+            Self::DiscHarrow => 0.10,
+            Self::Plough => 0.24,
+            Self::Cultivator => 0.16,
+            Self::Mower => 0.02,
+            Self::Sprayer => 0.01,
+        }
+    }
+
+    /// Whether this implement breaks and lifts tilled soil relief geometry.
+    pub fn lifts_soil_relief(self) -> bool {
+        matches!(self, Self::DiscHarrow | Self::Plough | Self::Cultivator)
+    }
+
+    /// ASABE-style specific draft resistance in Newtons per metre width per
+    /// metre working depth (or per metre width for surface cutters).
+    pub fn draft_force_n(self, width_m: f32, depth_m: f32, speed_mps: f32, moisture: f32) -> f64 {
+        let w = width_m.max(0.0) as f64;
+        let d = depth_m.max(0.0) as f64;
+        let v = speed_mps.abs() as f64;
+        let wet = 1.0 + 0.35 * moisture.clamp(0.0, 1.0) as f64;
+        // Speed-dependent soil acceleration term (ASABE D497.7 quadratic factor).
+        let speed_factor = 1.0 + 0.08 * v + 0.015 * v * v;
+        match self {
+            Self::DiscHarrow => 16_000.0 * w * d * speed_factor * wet,
+            Self::Plough => 32_000.0 * w * d * speed_factor * wet,
+            Self::Cultivator => 20_000.0 * w * d * speed_factor * wet,
+            Self::Mower => 450.0 * w * (1.0 + 0.12 * v),
+            Self::Sprayer => 0.0,
         }
     }
 }
@@ -81,31 +132,57 @@ pub(crate) fn begin_tool_contacts(mut contacts: ResMut<ToolContacts>) {
 pub const WORKED_CELL_M: f32 = 4.0;
 
 /// The ground any tool has worked, kept coarse on this side so the relief
-/// layer streams only where there is worked soil to raise. The texels
-/// themselves live on the GPU alone.
+/// layer streams only where there is worked soil to raise, and tracked per
+/// tool kind for worked-area telemetry. The texels themselves live on the GPU.
 #[derive(Resource, Default)]
-pub struct WorkedCells(pub HashSet<(i32, i32)>);
+pub struct WorkedCells {
+    /// Cells where soil-breaking implements raised tilled relief.
+    pub relief: HashSet<(i32, i32)>,
+    /// All worked cells keyed by implement kind.
+    pub by_kind: std::collections::HashMap<ToolKind, HashSet<(i32, i32)>>,
+}
 
 impl WorkedCells {
-    /// Whether any worked cell touches `bounds`.
+    /// Whether any soil-relief worked cell touches `bounds`.
     pub fn touches(&self, bounds: FieldBounds) -> bool {
         let low = (bounds.min / WORKED_CELL_M).floor();
         let high = (bounds.max / WORKED_CELL_M).floor();
         (low.y as i32..=high.y as i32)
-            .any(|z| (low.x as i32..=high.x as i32).any(|x| self.0.contains(&(x, z))))
+            .any(|z| (low.x as i32..=high.x as i32).any(|x| self.relief.contains(&(x, z))))
+    }
+
+    /// Coarse worked area in square metres for a specific implement kind.
+    pub fn worked_area_for(&self, kind: ToolKind) -> f32 {
+        let count = self.by_kind.get(&kind).map_or(0, HashSet::len);
+        count as f32 * WORKED_CELL_M * WORKED_CELL_M
+    }
+
+    /// Total coarse worked area across all implements in square metres.
+    pub fn total_worked_area_m2(&self) -> f32 {
+        let mut union: HashSet<(i32, i32)> = HashSet::default();
+        for set in self.by_kind.values() {
+            union.extend(set.iter().copied());
+        }
+        union.len() as f32 * WORKED_CELL_M * WORKED_CELL_M
     }
 }
 
 /// Marks the cells under this frame's tool strips.
 pub(crate) fn keep_worked_cells(contacts: Res<ToolContacts>, mut cells: ResMut<WorkedCells>) {
+    let WorkedCells { relief, by_kind } = &mut *cells;
     for contact in &contacts.contacts {
         let reach = contact.width.hypot(contact.length) * 0.5;
         let middle = Vec2::new(contact.position.x, contact.position.z);
         let low = ((middle - Vec2::splat(reach)) / WORKED_CELL_M).floor();
         let high = ((middle + Vec2::splat(reach)) / WORKED_CELL_M).floor();
+        let kind_set = by_kind.entry(contact.kind).or_default();
+        let lifts = contact.kind.lifts_soil_relief();
         for z in low.y as i32..=high.y as i32 {
             for x in low.x as i32..=high.x as i32 {
-                cells.0.insert((x, z));
+                kind_set.insert((x, z));
+                if lifts {
+                    relief.insert((x, z));
+                }
             }
         }
     }

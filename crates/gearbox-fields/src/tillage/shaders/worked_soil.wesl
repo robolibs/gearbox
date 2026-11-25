@@ -84,14 +84,16 @@ fn ground_at(world_xz: vec2<f32>) -> vec3<f32> {
     return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
 }
 
-// Whether any tool worked the texel nearest a point.
+// Whether a soil-breaking tool (DiscHarrow=1, Plough=2, Cultivator=3) worked
+// the texel nearest a point. Mowers (4) and sprayers (5) do not raise clods.
 fn worked_near(world_xz: vec2<f32>) -> bool {
     let size = vec2<i32>(textureDimensions(work_map));
     let t = vec2<i32>(round((world_xz - field.wheels.origin) * field.wheels.texels_per_metre));
     if (any(t < vec2<i32>(0)) || any(t >= size)) {
         return false;
     }
-    return (textureLoad(work_map, t, 0).x >> 12u) != 0u;
+    let kind = textureLoad(work_map, t, 0).x >> 12u;
+    return kind >= 1u && kind <= 3u;
 }
 
 @vertex

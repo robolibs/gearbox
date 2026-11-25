@@ -26,6 +26,7 @@ mod biomes;
 mod globe;
 mod greenhouse;
 mod headless;
+mod headless_physics;
 mod host;
 mod links;
 mod load;
@@ -92,13 +93,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let log = LoaderLog::default();
+    let fd_bump = raise_open_file_limit();
     init_tracing(&log);
     install_panic_logger();
     tracing::info!(target: "gearbox", "gearbox-sim starting — full log at {}", log_file().display());
+    if let Some((before, after)) = fd_bump {
+        tracing::info!(target: "gearbox", "raised open-file soft limit: {before} -> {after}");
+    }
     tracing::info!("planet: {} radius={} m gravity={} m/s²", planet.name(), planet.radius_m(), planet.gravity_mps2());
-    match headless::size() {
-        Some(size) => headless::run(cli_paths, size?),
-        None => host::run(cli_paths, log),
+    if headless_physics::enabled() {
+        headless_physics::run(cli_paths)
+    } else {
+        match headless::size() {
+            Some(size) => headless::run(cli_paths, size?),
+            None => host::run(cli_paths, log),
+        }
     }
 }
 
@@ -143,6 +152,108 @@ mod planet_tests {
         assert!(parse_launch_planet(vec!["--planet".into()], || Ok(Body::Earth)).is_err());
         assert!(parse_launch_planet(vec!["--planet=marz".into()], || Ok(Body::Earth)).is_err());
     }
+
+    #[test]
+    fn persistent_log_file_writes_without_reopening_or_panicking() {
+        use std::io::Write;
+        use tracing_subscriber::fmt::MakeWriter;
+        let path = std::env::temp_dir().join(format!("gearbox_log_test_{}.log", std::process::id()));
+        let writer = PersistentLogFile::open(&path);
+        for i in 0..32 {
+            let mut g = writer.make_writer();
+            writeln!(g, "line-{i}").unwrap();
+        }
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(body.contains("line-0") && body.contains("line-31"));
+        let _ = std::fs::remove_file(&path);
+
+        // Unwritable path falls back silently instead of panicking.
+        let bad = PersistentLogFile::open(std::path::Path::new("/nonexistent_gearbox_dir_xyz/test.log"));
+        let mut g = bad.make_writer();
+        assert!(writeln!(g, "discarded").is_ok());
+    }
+}
+
+/// Raise the soft open-file limit (`RLIMIT_NOFILE`) on Unix so multi-machine
+/// fleets with per-machine peerbus agents do not hit the default 1024 FD cap.
+/// Returns `Some((before, after))` when the limit was raised.
+fn raise_open_file_limit() -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        const TARGET_SOFT_NOFILE: libc::rlim_t = 16_384;
+        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `getrlimit` / `setrlimit` operate on a valid stack-allocated `rlimit`.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) != 0 {
+                return None;
+            }
+            let target = TARGET_SOFT_NOFILE.min(lim.rlim_max);
+            if lim.rlim_cur >= target {
+                return None;
+            }
+            let before = lim.rlim_cur as u64;
+            lim.rlim_cur = target;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &lim) == 0 {
+                return Some((before, target as u64));
+            }
+        }
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// Shared persistent file handle for tracing so log lines never open/close an
+/// FD per event or panic on `EMFILE`.
+#[derive(Clone)]
+struct PersistentLogFile {
+    file: std::sync::Arc<std::sync::Mutex<Option<std::fs::File>>>,
+}
+
+impl PersistentLogFile {
+    fn open(path: &std::path::Path) -> Self {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .ok();
+        Self { file: std::sync::Arc::new(std::sync::Mutex::new(file)) }
+    }
+}
+
+struct PersistentLogGuard<'a> {
+    guard: std::sync::MutexGuard<'a, Option<std::fs::File>>,
+}
+
+impl std::io::Write for PersistentLogGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.guard.as_mut() {
+            Some(file) => file.write(buf),
+            None => Ok(buf.len()),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.guard.as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for PersistentLogFile {
+    type Writer = PersistentLogGuard<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        let guard = match self.file.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        PersistentLogGuard { guard }
+    }
 }
 
 /// Tracing to stderr, the log file and the Log pane. The embedded Bevy app
@@ -154,26 +265,19 @@ fn init_tracing(log: &LoaderLog) {
     use tracing_subscriber::util::SubscriberInitExt;
     use tracing_subscriber::{EnvFilter, fmt};
 
-    let _ = std::fs::write(log_file(), "");
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
             "warn,gearbox=info,gearbox_api=info,usd_bevy=info,bevy_diagnostic=info,agentio=error",
         )
     });
-    let to_file = || {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_file())
-            .unwrap_or_else(|_| std::fs::File::create("/dev/null").unwrap())
-    };
+    let to_file = PersistentLogFile::open(log_file());
     // A fresh layer per subscriber: its type depends on the layers under it.
     macro_rules! fmt_layer {
         () => {
             fmt::layer()
                 .with_target(true)
                 .with_ansi(false)
-                .with_writer(std::io::stderr.and(to_file))
+                .with_writer(std::io::stderr.and(to_file.clone()))
         };
     }
     // Profiling: the trace sees every span; the log filter moves onto the logs.

@@ -11,7 +11,7 @@ use gearbox_api::{
 };
 use peerbus::ReqReplyToken;
 use crate::physics::backend::{
-    BodyId, DQuat, DVec3, JointAxes, JointAxis, JointDesc, JointId, JointKind, Pose,
+    BodyId, BodyKind, DQuat, DVec3, JointAxes, JointAxis, JointDesc, JointId, JointKind, Pose,
 };
 
 use crate::controller::{
@@ -82,6 +82,39 @@ pub struct Attachment {
 #[derive(Resource, Default, Clone)]
 pub struct Attachments(pub Vec<Attachment>);
 
+/// A loaded static USD prop (`UsdLoad[<id>]`) currently grasped by a machine's
+/// hitch through a rigid Fixed joint.
+#[derive(Debug, Clone)]
+pub struct PropAttachment {
+    pub master_id: String,
+    pub prop_id: String,
+    pub prop_entity: Entity,
+    pub prop_body: BodyId,
+    pub hitch_body: BodyId,
+    pub master_bodies: Vec<BodyId>,
+    pub hitch: String,
+    pub joint: HitchJoint,
+}
+
+/// Grace window after detaching a prop so tines/spears can slide smoothly out
+/// of the prop's collider before cross-collisions re-enable.
+#[derive(Debug, Clone)]
+struct DetachedPropGrace {
+    hitch_body: BodyId,
+    prop_body: BodyId,
+    master_bodies: Vec<BodyId>,
+    remaining_frames: u32,
+}
+
+const DETACHED_PROP_GRACE_FRAMES: u32 = 90;
+const DETACHED_PROP_CLEAR_DISTANCE_M: f64 = 2.6;
+
+#[derive(Resource, Default, Clone)]
+pub struct PropAttachments {
+    pub active: Vec<PropAttachment>,
+    grace: Vec<DetachedPropGrace>,
+}
+
 /// An attachment authored in a world layer, waiting for both machines to
 /// have agents before it is applied like a runtime attach with teleport.
 #[derive(Debug, Clone)]
@@ -102,6 +135,7 @@ pub struct AttachPlugin;
 impl Plugin for AttachPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Attachments>()
+            .init_resource::<PropAttachments>()
             .init_resource::<LocalAttachments>()
             .init_resource::<PendingStaticAttachments>()
             .add_systems(Update, (serve_attachments, select_hitch_variants));
@@ -1061,12 +1095,225 @@ fn refresh_masters(bus: &mut GearboxBus, attachments: &[Attachment], scene: &Sce
     }
 }
 
+/// Collect every rigid body belonging to `root_id` and any machines attached
+/// above or below it (e.g. a front-loader fork + its parent tractor).
+fn connected_machine_bodies(
+    root_id: &str,
+    attachments: &[Attachment],
+    scene: &Scene,
+    physics: &PhysicsWorld,
+) -> Vec<BodyId> {
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(root_id.to_string());
+    queue.push_back(root_id.to_string());
+    let mut bodies = Vec::new();
+    while let Some(id) = queue.pop_front() {
+        if let Some(m) = scene.machine(&id) {
+            bodies.extend(scene.bodies(m, physics));
+        }
+        for a in attachments {
+            if a.master_id == id && visited.insert(a.slave_id.clone()) {
+                queue.push_back(a.slave_id.clone());
+            } else if a.slave_id == id && visited.insert(a.master_id.clone()) {
+                queue.push_back(a.master_id.clone());
+            }
+        }
+    }
+    bodies.sort_by_key(|b| b.0);
+    bodies.dedup();
+    bodies
+}
+
+/// Physically join a static USD prop body onto a machine's hitch body via a
+/// rigid `JointKind::Fixed` joint. When `teleport` is true, the prop's geometric
+/// center (`local_center` in Bevy Y-up body coordinates) is aligned directly
+/// onto `hitch_world` (USD Z-up coupling frame).
+fn join_prop_to_hitch(
+    physics: &mut PhysicsWorld,
+    hitch_body: BodyId,
+    hitch_world: Frame,
+    prop_body: BodyId,
+    local_center: DVec3,
+    teleport: bool,
+) -> Result<HitchJoint, Status> {
+    let hitch_body_world = Frame::from_pose(
+        &physics
+            .body(hitch_body)
+            .ok_or_else(|| refused("hitch body vanished"))?
+            .position(),
+    );
+    let prop_world_before = Frame::from_pose(
+        &physics
+            .body(prop_body)
+            .ok_or_else(|| refused("prop body vanished"))?
+            .position(),
+    );
+    if !teleport {
+        let prop_center_world =
+            prop_world_before.translation + prop_world_before.rotation * local_center;
+        let gap = (prop_center_world - hitch_world.translation).length();
+        if gap > COUPLING_REACH_M {
+            return Err(refused(format!(
+                "prop is {gap:.2} m from the hitch (reach {COUPLING_REACH_M:.1} m); move closer or pass teleport"
+            )));
+        }
+    }
+    if let Some(body) = physics.body_mut(prop_body) {
+        body.set_kind(BodyKind::Dynamic, true);
+        body.set_linvel(DVec3::ZERO, true);
+        body.set_angvel(DVec3::ZERO, true);
+    }
+    let frame2 = if teleport {
+        // USD coupling frames are Z-up; loaded prop root bodies are Bevy Y-up.
+        // Rotating by +pi/2 about X maps USD +Z (up) onto Bevy +Y (up).
+        let usd_to_bevy_up = DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+        let target_rot = hitch_world.rotation * usd_to_bevy_up;
+        let target_pos = hitch_world.translation - target_rot * local_center;
+        let target_pose = Pose::new(target_pos, target_rot);
+        physics
+            .set_body_poses(&[(prop_body, target_pose)], true)
+            .map_err(refused)?;
+        Frame::from_pose(&target_pose).inverse().then(&hitch_world)
+    } else {
+        prop_world_before.inverse().then(&hitch_world)
+    };
+    let frame1 = hitch_body_world.inverse().then(&hitch_world);
+    let mut desc = JointDesc::new(JointKind::Fixed, frame1.pose(), frame2.pose());
+    desc.softness = Some((30.0, 1.0));
+    Ok(insert_hitch_joint(physics, hitch_body, prop_body, desc))
+}
+
+struct AttachedPropOutcome {
+    attachment: PropAttachment,
+    event: SceneEvent,
+}
+
+fn try_attach_prop(
+    master_id: &str,
+    req: &AttachRequest,
+    scene: &Scene,
+    bus: &GearboxBus,
+    physics: &mut PhysicsWorld,
+    attachments: &[Attachment],
+    prop_attachments: &[PropAttachment],
+    prop_entity: Entity,
+    prop: &crate::world::StaticUsdPhysicsProp,
+) -> Result<AttachedPropOutcome, Status> {
+    let prop_id = req.slave();
+    let master_agent = bus
+        .machines
+        .get(master_id)
+        .ok_or_else(|| not_found(format!("no machine `{master_id}`")))?;
+    if master_agent.session_id() != req.session {
+        return Err(refused(format!(
+            "session {} does not hold `{master_id}`",
+            req.session
+        )));
+    }
+    if let Some(existing) = prop_attachments.iter().find(|p| p.prop_id == prop_id) {
+        return Err(refused(format!(
+            "prop `{prop_id}` is already attached to `{}`",
+            existing.master_id
+        )));
+    }
+    let master = scene
+        .machine(master_id)
+        .ok_or_else(|| not_found(format!("`{master_id}` has no loaded machine")))?;
+    let hitch_busy = |name: &str| {
+        attachments
+            .iter()
+            .any(|a| a.master_id == master_id && a.hitch == name)
+            || prop_attachments
+                .iter()
+                .any(|p| p.master_id == master_id && p.hitch == name)
+    };
+    let hitch_link = pick_coupling(
+        &master.links,
+        CouplingSide::Hitch,
+        req.hitch().as_deref(),
+        None,
+        &hitch_busy,
+        "hitch",
+    )?;
+    let hitch = hitch_link.coupling.as_ref().expect("coupling link");
+    if hitch_busy(&hitch.name) {
+        return Err(Status::with(
+            code::BUSY,
+            &[("message", "hitch is occupied"), ("hitch", &hitch.name)],
+        ));
+    }
+    let hitch_body_link = body_link(&master.links, hitch_link)
+        .ok_or_else(|| refused(format!("hitch `{}` rides on no rigid body", hitch.name)))?;
+    let hitch_body = scene
+        .body(
+            master,
+            hitch_body_link.body_prim.as_deref().unwrap_or_default(),
+            physics,
+        )
+        .ok_or_else(|| refused("hitch body has no physics yet"))?;
+    let hitch_world_scene = scene
+        .frame(master, &hitch_link.prim_path)
+        .ok_or_else(|| refused("hitch prim has no transform yet"))?;
+    let hitch_body_world = Frame::from_pose(
+        &physics
+            .body(hitch_body)
+            .ok_or_else(|| refused("hitch body vanished"))?
+            .position(),
+    );
+    let hitch_scene_body = scene
+        .frame(
+            master,
+            hitch_body_link.body_prim.as_deref().unwrap_or_default(),
+        )
+        .ok_or_else(|| refused("hitch body transform is unavailable"))?;
+    let hitch_world = hitch_body_world.then(&hitch_scene_body.inverse().then(&hitch_world_scene));
+
+    let local_center = DVec3::new(
+        prop.local_center.x as f64,
+        prop.local_center.y as f64,
+        prop.local_center.z as f64,
+    );
+    let joint = join_prop_to_hitch(
+        physics,
+        hitch_body,
+        hitch_world,
+        prop.body,
+        local_center,
+        req.teleport != 0,
+    )?;
+    let master_bodies = connected_machine_bodies(master_id, attachments, scene, physics);
+    set_cross_collisions(physics, &master_bodies, &[prop.body], false);
+
+    let event = SceneEvent::new(event_kind::ATTACHED, &prop_id)
+        .with_prop("master", master_id)
+        .with_prop("slave", &prop_id)
+        .with_prop("hitch", &hitch.name)
+        .with_prop("kind", "prop");
+    Ok(AttachedPropOutcome {
+        attachment: PropAttachment {
+            master_id: master_id.to_string(),
+            prop_id,
+            prop_entity,
+            prop_body: prop.body,
+            hitch_body,
+            master_bodies,
+            hitch: hitch.name.clone(),
+            joint,
+        },
+        event,
+    })
+}
+
 pub(crate) fn serve_attachments(
     inventory: Res<ControllerInventory>,
     keys: Res<MachineAgentKeys>,
     bus: Option<ResMut<GearboxBus>>,
     mut attachments: ResMut<Attachments>,
-
+    mut prop_attachments: ResMut<PropAttachments>,
+    mut prop_query: Query<(Entity, &Name, &mut crate::world::StaticUsdPhysicsProp)>,
+    mut published_poses: ResMut<crate::world::PublishedUsdPoses>,
+    mut commands: Commands,
     mut physics: ResMut<PhysicsWorld>,
     mut pending_static: ResMut<PendingStaticAttachments>,
     index: Res<PrimIndex>,
@@ -1110,6 +1357,49 @@ pub(crate) fn serve_attachments(
             .retain(|(a, b)| backend.contains_body(*a) && backend.contains_body(*b));
     }
     let mut changed = attachments.0.len() != before;
+
+    // Clean up prop attachments whose master or prop body left the scene.
+    let mut dropped_props = Vec::new();
+    prop_attachments.active.retain(|pa| {
+        let alive =
+            bus.machines.contains_key(&pa.master_id) && physics.body(pa.prop_body).is_some();
+        if !alive {
+            dropped_props.push(pa.clone());
+        }
+        alive
+    });
+    for pa in dropped_props {
+        physics.remove_joint(pa.joint);
+        set_cross_collisions(physics.as_mut(), &pa.master_bodies, &[pa.prop_body], true);
+        if prop_query.get(pa.prop_entity).is_ok() {
+            commands
+                .entity(pa.prop_entity)
+                .remove::<crate::world::AttachedProp>();
+        }
+    }
+
+    // Re-enable cross-collisions for recently detached props once the hitch
+    // pulls clear (or the grace window expires).
+    let mut reenable_grace = Vec::new();
+    prop_attachments.grace.retain_mut(|g| {
+        g.remaining_frames = g.remaining_frames.saturating_sub(1);
+        let clear = match (physics.body(g.hitch_body), physics.body(g.prop_body)) {
+            (Some(hb), Some(pb)) => {
+                (hb.position().translation - pb.position().translation).length()
+                    >= DETACHED_PROP_CLEAR_DISTANCE_M
+            }
+            _ => true,
+        };
+        if clear || g.remaining_frames == 0 {
+            reenable_grace.push((g.master_bodies.clone(), g.prop_body));
+            false
+        } else {
+            true
+        }
+    });
+    for (master_bodies, prop_body) in reenable_grace {
+        set_cross_collisions(physics.as_mut(), &master_bodies, &[prop_body], true);
+    }
 
     let mut attach_reqs: Vec<(String, AttachRequest, Reply)> = Vec::new();
     let mut detach_reqs: Vec<(String, DetachRequest, Reply)> = Vec::new();
@@ -1241,48 +1531,99 @@ pub(crate) fn serve_attachments(
     pending_static.0 = still_pending;
 
     for (master_id, req, token) in attach_reqs {
-        let outcome = try_attach(&master_id, &req, &scene, &bus, &mut physics, &attachments.0);
-        let status = match outcome {
-            Ok(mut done) => {
-                let slave_id = done.attachment.slave_id.clone();
-                done.attachment.stand = stand_of(
-                    &scene,
-                    instances.as_deref(),
-                    &slave_id,
-                    &done.attachment.coupler,
-                );
-                if let Some(stand) = done.attachment.stand.clone() {
-                    set_stand(
-                        &scene,
-                        physics.as_mut(),
-                        &mut overrides,
-                        &slave_id,
-                        &stand,
-                        true,
+        let slave_id = req.slave();
+        let prop_match = if !bus.machines.contains_key(&slave_id) && !slave_id.is_empty() {
+            prop_query
+                .iter()
+                .find(|(_, name, _)| crate::world::parse_loaded_usd_id(name.as_str()) == Some(slave_id.as_str()))
+                .map(|(entity, _, prop)| (entity, *prop))
+        } else {
+            None
+        };
+        let status = if let Some((prop_entity, prop_copy)) = prop_match {
+            match try_attach_prop(
+                &master_id,
+                &req,
+                &scene,
+                &bus,
+                &mut physics,
+                &attachments.0,
+                &prop_attachments.active,
+                prop_entity,
+                &prop_copy,
+            ) {
+                Ok(done) => {
+                    // Cancel any pending detach grace on this prop.
+                    prop_attachments
+                        .grace
+                        .retain(|g| g.prop_body != done.attachment.prop_body);
+                    commands
+                        .entity(prop_entity)
+                        .insert(crate::world::AttachedProp);
+                    info!(
+                        "gearbox-attach: prop `{}` on `{master_id}` via {}",
+                        done.attachment.prop_id, done.attachment.hitch
                     );
+                    let pid = done.attachment.prop_id.clone();
+                    prop_attachments.active.push(done.attachment);
+                    bus.publish_event(done.event);
+                    Status::ok_with(&gearbox_api::Props::from_pairs(&[
+                        ("slave", pid.as_str()),
+                        ("kind", "prop"),
+                    ]))
                 }
-                info!(
-                    "gearbox-attach: `{slave_id}` on `{master_id}` via {} / {} ({})",
-                    done.attachment.hitch, done.attachment.coupler, done.attachment.kind
-                );
-                attachments.0.push(done.attachment);
-                if let Some(slave) = bus.machines.get_mut(&slave_id) {
-                    slave.set_attached_to(Some(master_id.clone()));
+                Err(status) => {
+                    warn!(
+                        "gearbox-attach: `{master_id}` refused prop attach of `{slave_id}`: {}",
+                        status.message()
+                    );
+                    status
                 }
-                bus.publish_event(done.event);
-                changed = true;
-                Status::ok_with(&gearbox_api::Props::from_pairs(&[(
-                    "slave",
-                    slave_id.as_str(),
-                )]))
             }
-            Err(status) => {
-                warn!(
-                    "gearbox-attach: `{master_id}` refused attach of `{}`: {}",
-                    req.slave(),
-                    status.message()
-                );
-                status
+        } else {
+            let outcome = try_attach(&master_id, &req, &scene, &bus, &mut physics, &attachments.0);
+            match outcome {
+                Ok(mut done) => {
+                    let slave_id = done.attachment.slave_id.clone();
+                    done.attachment.stand = stand_of(
+                        &scene,
+                        instances.as_deref(),
+                        &slave_id,
+                        &done.attachment.coupler,
+                    );
+                    if let Some(stand) = done.attachment.stand.clone() {
+                        set_stand(
+                            &scene,
+                            physics.as_mut(),
+                            &mut overrides,
+                            &slave_id,
+                            &stand,
+                            true,
+                        );
+                    }
+                    info!(
+                        "gearbox-attach: `{slave_id}` on `{master_id}` via {} / {} ({})",
+                        done.attachment.hitch, done.attachment.coupler, done.attachment.kind
+                    );
+                    attachments.0.push(done.attachment);
+                    if let Some(slave) = bus.machines.get_mut(&slave_id) {
+                        slave.set_attached_to(Some(master_id.clone()));
+                    }
+                    bus.publish_event(done.event);
+                    changed = true;
+                    Status::ok_with(&gearbox_api::Props::from_pairs(&[(
+                        "slave",
+                        slave_id.as_str(),
+                    )]))
+                }
+                Err(status) => {
+                    warn!(
+                        "gearbox-attach: `{master_id}` refused attach of `{}`: {}",
+                        req.slave(),
+                        status.message()
+                    );
+                    status
+                }
             }
         };
         match token {
@@ -1317,7 +1658,46 @@ pub(crate) fn serve_attachments(
                 .iter()
                 .position(|a| a.master_id == master_id && a.slave_id == slave_id)
             {
-                None => not_found(format!("`{slave_id}` is not attached to `{master_id}`")),
+                None => match prop_attachments
+                    .active
+                    .iter()
+                    .position(|p| p.master_id == master_id && p.prop_id == slave_id)
+                {
+                    None => not_found(format!("`{slave_id}` is not attached to `{master_id}`")),
+                    Some(pi) => {
+                        let pa = prop_attachments.active.remove(pi);
+                        physics.remove_joint(pa.joint);
+                        if let Some(body) = physics.body_mut(pa.prop_body) {
+                            body.set_kind(BodyKind::Dynamic, true);
+                            body.set_linvel(DVec3::ZERO, true);
+                            body.set_angvel(DVec3::ZERO, true);
+                        }
+                        if let Ok((_, _, mut prop)) = prop_query.get_mut(pa.prop_entity) {
+                            prop.frames_alive = 0;
+                        }
+                        commands
+                            .entity(pa.prop_entity)
+                            .remove::<crate::world::AttachedProp>();
+                        published_poses.published.remove(&pa.prop_entity);
+                        prop_attachments.grace.push(DetachedPropGrace {
+                            hitch_body: pa.hitch_body,
+                            prop_body: pa.prop_body,
+                            master_bodies: pa.master_bodies,
+                            remaining_frames: DETACHED_PROP_GRACE_FRAMES,
+                        });
+                        info!(
+                            "gearbox-attach: prop `{slave_id}` detached from `{master_id}`"
+                        );
+                        bus.publish_event(
+                            SceneEvent::new(event_kind::DETACHED, &slave_id)
+                                .with_prop("master", &master_id)
+                                .with_prop("slave", &slave_id)
+                                .with_prop("hitch", &pa.hitch)
+                                .with_prop("kind", "prop"),
+                        );
+                        Status::ok()
+                    }
+                },
                 Some(i) => {
                     let a = attachments.0.remove(i);
                     remove_hitch_joints(physics.as_mut(), &a);
@@ -1526,5 +1906,63 @@ mod tests {
         let lifted = world.body(stand).unwrap().position().translation.y;
         assert!((lifted - 0.05 - 0.01 - ground).abs() < 1e-6, "{lifted}");
         assert!((world.body(chassis).unwrap().position().translation.y - (lifted + 0.8)).abs() < 1e-6);
+    }
+
+    /// A static USD prop can be grasped onto a hitch via a rigid Fixed joint,
+    /// lifted cleanly with the hitch, and detached to fall under gravity.
+    #[test]
+    fn prop_attaches_carries_and_detaches_under_gravity() {
+        let mut world = PhysicsWorld::default();
+        let hitch_body = world.insert_body(
+            BodyDesc::fixed().pose(Pose::from_translation(DVec3::new(0.0, 2.0, 0.0))),
+        );
+        let prop_body = world.insert_body(
+            BodyDesc::fixed().pose(Pose::from_translation(DVec3::new(5.0, 0.0, 0.0))),
+        );
+        world
+            .insert_collider(
+                ColliderDesc::new(Shape::Ball { radius: 0.5 })
+                    .density(80.0)
+                    .parent(prop_body),
+            )
+            .unwrap();
+        let hitch_world = Frame {
+            translation: DVec3::new(0.0, 2.0, 0.0),
+            rotation: DQuat::from_rotation_x(-std::f64::consts::FRAC_PI_2),
+        };
+        let local_center = DVec3::new(0.0, 0.72, 0.0);
+        let joint = join_prop_to_hitch(
+            &mut world,
+            hitch_body,
+            hitch_world,
+            prop_body,
+            local_center,
+            true,
+        )
+        .expect("prop attaches");
+        // Prop center sits directly on hitch_world (y = 2.0 -> root y = 1.28)
+        let after_attach = world.body(prop_body).unwrap().position();
+        assert!((after_attach.translation.y - 1.28).abs() < 1e-3, "{:?}", after_attach);
+        for _ in 0..60 {
+            world.step();
+        }
+        let held = world.body(prop_body).unwrap().position();
+        assert!(
+            (held.translation.y - 1.28).abs() < 0.05,
+            "held prop sagged: {:?}",
+            held
+        );
+        // Detaching frees the prop to fall under gravity.
+        world.remove_joint(joint);
+        for _ in 0..60 {
+            world.step();
+        }
+        let fallen = world.body(prop_body).unwrap().position();
+        assert!(
+            fallen.translation.y < held.translation.y - 0.5,
+            "detached prop did not fall: before={} after={}",
+            held.translation.y,
+            fallen.translation.y
+        );
     }
 }
