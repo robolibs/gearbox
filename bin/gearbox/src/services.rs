@@ -468,7 +468,8 @@ fn resolve_joint(
     let (entity, joint) = index.find_joint(scene_root, prim_path)?;
     let id = physics.entity_to_joint.get(&entity).copied();
     let (body0, body1) = match id.and_then(|id| physics.joint_bodies(id)) {
-        Some(bodies) => bodies,
+        Some((Some(body0), body1)) => (body0, body1),
+        Some((None, _)) => return None,
         None => (physics.entity_to_body.get(&joint.body0?).copied()?, physics.entity_to_body.get(&joint.body1?).copied()?),
     };
     let axis = match joint.kind {
@@ -1139,7 +1140,7 @@ mod tests {
         };
         let (post, arm) = (body(BodyDesc::fixed(), DVec3::ZERO), body(BodyDesc::dynamic(), DVec3::X));
         let desc = JointDesc::new(JointKind::Revolute { axis: DVec3::Y }, Pose::IDENTITY, Pose::from_translation(DVec3::NEG_X));
-        let joint = world.backend.insert_joint(post, arm, desc);
+        let joint = world.backend.insert_joint(Some(post), arm, desc).unwrap();
         (world, JointRef { joint: Some(joint), body0: post, body1: arm, axis: JointAxis::AngX }, joint)
     }
 

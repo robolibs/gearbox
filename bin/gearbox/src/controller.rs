@@ -1676,7 +1676,7 @@ fn set_wheel_colliders_friction(
             if let Some(col) = physics.collider_mut(ch)
                 && (col.friction() - friction).abs() > 1e-6
             {
-                col.set_friction(friction);
+                let _ = col.set_friction(friction);
                 col.set_friction_combine_rule(CombineRule::Min);
             }
         }
@@ -2027,7 +2027,7 @@ fn dump_machine_joints(
         if physics.joint_is_reduced(id) {
             continue;
         }
-        let (Some((body1, body2)), Some(joint)) = (physics.joint_bodies(id), physics.joint(id))
+        let (Some((Some(body1), body2)), Some(joint)) = (physics.joint_bodies(id), physics.joint(id))
         else {
             continue;
         };
@@ -2406,7 +2406,7 @@ fn prepare_machine_physics(
                     });
                 }
                 if col.friction() < TIRE_FRICTION {
-                    col.set_friction(TIRE_FRICTION);
+                    let _ = col.set_friction(TIRE_FRICTION);
                 }
                 // The lower friction governs, so the ground's material decides
                 // how slippery it is.
@@ -2424,7 +2424,7 @@ fn prepare_machine_physics(
             .joints()
             .into_iter()
             .filter(|id| physics.authored_drives.contains_key(id))
-            .filter(|id| physics.joint_bodies(*id).is_some_and(|(a, b)| bodies.contains(&a) && bodies.contains(&b)))
+            .filter(|id| physics.joint_bodies(*id).is_some_and(|(a, b)| a.is_some_and(|a| bodies.contains(&a)) && bodies.contains(&b)))
             .count();
         info!(
             "gearbox-control: {} physics: {} bodies, {:.0} kg, {} tyres rounded, {} authored drives, self-collision off",
@@ -4748,7 +4748,7 @@ def Xform "Leatherback" (
         let bodies = [(); 4].map(|_| physics.insert_body(BodyDesc::dynamic()));
         for (a, b, axis) in [(0, 1, DVec3::X), (2, 3, DVec3::Z)] {
             let desc = JointDesc::new(JointKind::Revolute { axis }, Pose::IDENTITY, Pose::IDENTITY);
-            physics.insert_joint(bodies[a], bodies[b], desc);
+            physics.insert_joint(Some(bodies[a]), bodies[b], desc).unwrap();
         }
         bodies
     }

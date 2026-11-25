@@ -844,7 +844,9 @@ fn imported_harrow_discs_and_rollers_roll_when_pulled() {
         if physics.joint(id).unwrap().locked_axes() == crate::physics::backend::JointAxes::ALL {
             continue;
         }
-        let (carrier, spinner) = physics.joint_bodies(id).unwrap();
+        let (Some(carrier), spinner) = physics.joint_bodies(id).unwrap() else {
+            continue;
+        };
         let spinning = physics.body(spinner).unwrap();
         let axle = spinning.rotation() * physics.joint(id).unwrap().frame2().rotation * DVec3::X;
         let spin = (spinning.angvel() - physics.body(carrier).unwrap().angvel()).dot(axle).abs();

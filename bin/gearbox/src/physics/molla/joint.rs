@@ -3,26 +3,39 @@ use super::*;
 pub(super) struct JointAccess {
     pub shared: Shared,
     pub handle: rt::JointHandle,
-    pub bodies: (BodyId, BodyId),
+    pub bodies: (Option<BodyId>, BodyId),
     pub wake_on_change: bool,
+    pub last_error: Option<String>,
 }
 
 impl JointAccess {
+    fn record(&mut self, result: molla_core::Result<()>) {
+        match result {
+            Ok(()) => self.last_error = None,
+            Err(error) => {
+                bevy::log::error!("molla: edit rejected: {error}");
+                self.last_error = Some(error.to_string());
+            }
+        }
+    }
+
     fn edit_motor(&mut self, axis: JointAxis, change: impl FnOnce(&mut jc::JointMotor)) {
-        let mut world = self.shared.world();
-        let axis = convert::axis(axis);
-        let result = world
-            .scene
-            .joint_axis_settings(self.handle, axis)
-            .and_then(|setting| {
-                let mut motor = setting.motor.unwrap_or(jc::JointMotor {
-                    model: jc::MotorModel::Acceleration,
-                    ..Default::default()
-                });
-                change(&mut motor);
-                world.scene.set_joint_motor_with_wake(self.handle, axis, motor, self.wake_on_change)
-            });
-        apply(result);
+        let result = {
+            let mut world = self.shared.world();
+            let axis = convert::axis(axis);
+            world
+                .scene
+                .joint_axis_settings(self.handle, axis)
+                .and_then(|setting| {
+                    let mut motor = setting.motor.unwrap_or(jc::JointMotor {
+                        model: jc::MotorModel::Acceleration,
+                        ..Default::default()
+                    });
+                    change(&mut motor);
+                    world.scene.set_joint_motor_with_wake(self.handle, axis, motor, self.wake_on_change)
+                })
+        };
+        self.record(result);
     }
 }
 
@@ -85,6 +98,37 @@ impl Joint for JointAccess {
             .ok()?
             .limits
     }
+    fn distance_limits(&self) -> Result<DistanceLimits, String> {
+        self.shared
+            .world()
+            .scene
+            .distance_limits(self.handle)
+            .map(convert::distance_limits_back)
+            .map_err(|e| e.to_string())
+    }
+    fn cone_limits(&self) -> Result<ConeLimits, String> {
+        self.shared
+            .world()
+            .scene
+            .cone_limits(self.handle)
+            .map(convert::cone_limits_back)
+            .map_err(|e| e.to_string())
+    }
+    fn break_limits(&self) -> Result<BreakLimits, String> {
+        self.shared
+            .world()
+            .scene
+            .joint_break_limits(self.handle)
+            .map(convert::break_limits_back)
+            .map_err(|e| e.to_string())
+    }
+    fn is_broken(&self) -> Result<bool, String> {
+        self.shared
+            .world()
+            .scene
+            .joint_broken(self.handle)
+            .map_err(|e| e.to_string())
+    }
     fn motor(&self, axis: JointAxis) -> Option<Motor> {
         let motor = self
             .shared
@@ -128,37 +172,68 @@ impl Joint for JointAccess {
 
 impl JointMut for JointAccess {
     fn set_frame1(&mut self, frame: Pose) {
-        let mut world = self.shared.world();
-        let other = world
-            .scene
-            .joint(self.handle)
-            .expect("joint handle")
-            .frame_child;
-        apply(
-            world
-                .scene
-                .set_joint_frames(self.handle, convert::transform(frame), other),
-        );
+        let result = {
+            let mut world = self.shared.world();
+            match world.scene.joint(self.handle) {
+                Some(joint) => {
+                    let other = joint.frame_child;
+                    world.scene.set_joint_frames(self.handle, convert::transform(frame), other)
+                }
+                None => Err(molla_core::Error::Build("unknown runtime joint handle".into())),
+            }
+        };
+        self.record(result);
     }
     fn set_frame2(&mut self, frame: Pose) {
-        let mut world = self.shared.world();
-        let other = world
-            .scene
-            .joint(self.handle)
-            .expect("joint handle")
-            .frame_parent;
-        apply(
-            world
-                .scene
-                .set_joint_frames(self.handle, other, convert::transform(frame)),
-        );
+        let result = {
+            let mut world = self.shared.world();
+            match world.scene.joint(self.handle) {
+                Some(joint) => {
+                    let other = joint.frame_parent;
+                    world.scene.set_joint_frames(self.handle, other, convert::transform(frame))
+                }
+                None => Err(molla_core::Error::Build("unknown runtime joint handle".into())),
+            }
+        };
+        self.record(result);
     }
-    fn set_limits(&mut self, axis: JointAxis, limits: [f64; 2]) {
-        apply(self.shared.world().scene.set_joint_limits(
-            self.handle,
-            convert::axis(axis),
-            Some(limits),
-        ));
+    fn set_limits(&mut self, axis: JointAxis, limits: Option<[f64; 2]>) -> Result<(), String> {
+        self.shared
+            .world()
+            .scene
+            .set_joint_limits(self.handle, convert::axis(axis), limits)
+            .map_err(|e| e.to_string())
+    }
+    fn set_distance_limits(&mut self, limits: DistanceLimits) -> Result<(), String> {
+        self.shared
+            .world()
+            .scene
+            .set_distance_limits(self.handle, convert::distance_limits(limits))
+            .map_err(|e| e.to_string())
+    }
+    fn set_cone_limits(&mut self, limits: ConeLimits) -> Result<(), String> {
+        self.shared
+            .world()
+            .scene
+            .set_cone_limits(self.handle, convert::cone_limits(limits))
+            .map_err(|e| e.to_string())
+    }
+    fn set_break_limits(&mut self, limits: BreakLimits) -> Result<(), String> {
+        self.shared
+            .world()
+            .scene
+            .set_joint_break_limits(self.handle, convert::break_limits(limits))
+            .map_err(|e| e.to_string())
+    }
+    fn repair(&mut self) -> Result<(), String> {
+        self.shared
+            .world()
+            .scene
+            .repair_joint(self.handle)
+            .map_err(|e| e.to_string())
+    }
+    fn take_last_error(&mut self) -> Option<String> {
+        self.last_error.take()
     }
     fn set_motor_model(&mut self, axis: JointAxis, model: MotorModel) {
         self.edit_motor(axis, |m| {
@@ -224,24 +299,30 @@ impl JointMut for JointAccess {
         });
     }
     fn set_softness(&mut self, natural_frequency: f64, damping_ratio: f64) {
-        apply(self.shared.world().scene.set_joint_softness(
+        let result = self.shared.world().scene.set_joint_softness(
             self.handle,
             Some(jc::JointSoftness {
                 natural_frequency,
                 damping_ratio,
             }),
-        ));
+        );
+        self.record(result);
     }
     fn set_rigid(&mut self) {
-        apply(self.shared.world().scene.set_joint_softness(self.handle, None));
+        let result = self.shared.world().scene.set_joint_softness(self.handle, None);
+        self.record(result);
     }
     fn set_contacts_enabled(&mut self, enabled: bool) {
-        let mut world = self.shared.world();
-        let mut settings = world
-            .scene
-            .joint_settings(self.handle)
-            .expect("joint handle");
-        settings.contacts_enabled = enabled;
-        apply(world.scene.set_joint_settings(self.handle, settings));
+        let result = {
+            let mut world = self.shared.world();
+            match world.scene.joint_settings(self.handle) {
+                Some(mut settings) => {
+                    settings.contacts_enabled = enabled;
+                    world.scene.set_joint_settings(self.handle, settings)
+                }
+                None => Err(molla_core::Error::Build("unknown runtime joint handle".into())),
+            }
+        };
+        self.record(result);
     }
 }

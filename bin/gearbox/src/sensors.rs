@@ -3197,15 +3197,18 @@ mod tests {
         let base = world.insert_body(BodyDesc::fixed().pose(Pose::from_translation(DVec3::new(-10.0, 3.0, 0.0))));
         let arm = world.insert_body(BodyDesc::dynamic().pose(Pose::from_translation(DVec3::new(-9.0, 3.0, 0.0))));
         cube(&mut world, arm, 0.1);
-        let hinge = world.backend.insert_joint(
-            base,
-            arm,
-            JointDesc::new(
-                JointKind::Revolute { axis: DVec3::Z },
-                Pose::IDENTITY,
-                Pose::from_translation(DVec3::NEG_X),
-            ),
-        );
+        let hinge = world
+            .backend
+            .insert_joint(
+                Some(base),
+                arm,
+                JointDesc::new(
+                    JointKind::Revolute { axis: DVec3::Z },
+                    Pose::IDENTITY,
+                    Pose::from_translation(DVec3::NEG_X),
+                ),
+            )
+            .unwrap();
         let mount = MTransform::new(MVec3::ZERO, MQuat::from_rotation_x(-FRAC_PI_2));
         let lidar_spec = SensorSpec {
             rate_hz: 50.0,

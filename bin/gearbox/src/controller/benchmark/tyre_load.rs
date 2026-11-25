@@ -92,15 +92,17 @@ fn imported_kubota_payload_changes_each_tyres_load_and_footprint() {
             inertia: Inertia::Principal(DVec3::splat(payload_mass / 6.0)),
         });
         let payload = physics.insert_body(desc);
-        physics.insert_joint(
-            fixture.chassis,
-            payload,
-            JointDesc::new(
-                JointKind::Fixed,
-                Pose::from_translation(local),
-                Pose::IDENTITY,
-            ),
-        );
+        physics
+            .insert_joint(
+                Some(fixture.chassis),
+                payload,
+                JointDesc::new(
+                    JointKind::Fixed,
+                    Pose::from_translation(local),
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
         (payload, [order[2], order[3]])
     };
     let loaded = settled(&mut fixture, initial_mass + payload_mass);

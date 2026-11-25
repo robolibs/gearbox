@@ -1002,11 +1002,14 @@ def Xform "robot" (prepend apiSchemas = ["GearboxMachineAPI", "GearboxController
         world.set_gravity(DVec3::ZERO);
         let post = body(&mut world, BodyDesc::fixed(), DVec3::new(0.0, 5.0, 0.0));
         let arm = body(&mut world, BodyDesc::dynamic(), DVec3::new(1.0, 5.0, 0.0));
-        let joint = world.backend.insert_joint(
-            post,
-            arm,
-            JointDesc::new(JointKind::Revolute { axis: DVec3::Y }, Pose::IDENTITY, Pose::from_translation(DVec3::NEG_X)),
-        );
+        let joint = world
+            .backend
+            .insert_joint(
+                Some(post),
+                arm,
+                JointDesc::new(JointKind::Revolute { axis: DVec3::Y }, Pose::IDENTITY, Pose::from_translation(DVec3::NEG_X)),
+            )
+            .unwrap();
         let limits = DeviceLimits { max_velocity: 1.0, ..Default::default() };
         world.insert_motor(joint, limits, 500.0).unwrap();
         world.command_motor(joint, DeviceCommand::Position(0.4)).unwrap();

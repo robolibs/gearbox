@@ -380,23 +380,23 @@ mod tests {
         physics.entity_to_body.insert(chassis_entity, chassis);
         physics.entity_to_body.insert(wheel_entity, wheel);
         physics.insert_joint(
-            fixed,
+            Some(fixed),
             chassis,
             JointDesc::new(
                 JointKind::Prismatic { axis: DVec3::X },
                 Pose::from_translation(DVec3::Y * 3.49),
                 Pose::new(DVec3::ZERO, rotation.conjugate()),
             ),
-        );
+        ).unwrap();
         physics.insert_joint(
-            chassis,
+            Some(chassis),
             wheel,
             JointDesc::new(
                 JointKind::Revolute { axis: DVec3::X },
                 Pose::IDENTITY,
                 Pose::IDENTITY,
             ),
-        );
+        ).unwrap();
         physics
             .insert_collider(
                 ColliderDesc::new(Shape::Cylinder {
@@ -634,7 +634,9 @@ pub(super) fn sync_machine_wheel_forces(
         if physics.joint(id).is_some_and(|j| j.locked_axes() == hinge)
             && let Some((a, b)) = physics.joint_bodies(id)
         {
-            axle_joints.entry(a).or_insert(id);
+            if let Some(a) = a {
+                axle_joints.entry(a).or_insert(id);
+            }
             axle_joints.entry(b).or_insert(id);
         }
     }

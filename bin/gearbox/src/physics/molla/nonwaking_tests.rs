@@ -8,7 +8,7 @@ fn nonwaking_velocity_force_and_impulse_edits_keep_bodies_asleep() {
         let body = backend.insert_body(dynamic());
         let unrelated = backend.insert_body(dynamic());
         for _ in 0..480 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         assert!(backend.body(body).unwrap().is_sleeping());
         let pose = backend.body(body).unwrap().position();
@@ -35,7 +35,7 @@ fn nonwaking_velocity_force_and_impulse_edits_keep_bodies_asleep() {
         }
         for _ in 0..5 {
             assert!(backend.body(body).unwrap().is_sleeping(), "edit={edit}");
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
             assert_eq!(backend.body(body).unwrap().position(), pose);
         }
         if edit == 0 {
@@ -54,7 +54,7 @@ fn nonwaking_velocity_force_and_impulse_edits_keep_bodies_asleep() {
             );
         }
         backend.body_mut(body).unwrap().wake_up(true);
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
         let changed = backend.body(body).unwrap();
         match edit {
             0 | 2 | 5 => assert!(changed.linvel().x > 0.0),
@@ -107,7 +107,7 @@ fn waking_edits_activate_only_the_target_and_invalid_edits_do_not_wake() {
             }
         }
         assert!(!target.is_sleeping(), "edit={edit}");
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
         assert!(backend.body(unrelated).unwrap().is_sleeping());
     }
 }

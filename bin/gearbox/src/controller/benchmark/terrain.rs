@@ -15,7 +15,7 @@ fn imported_kubota_meadow_trace() {
         let ground = physics.collider_mut(fixture.ground).unwrap();
         ground.set_shape(meadow.shape);
         ground.set_position(meadow.pose);
-        ground.set_friction(meadow.friction.unwrap());
+        ground.set_friction(meadow.friction.unwrap()).unwrap();
     }
     for _ in 0..600 {
         fixture.tick();
@@ -86,7 +86,7 @@ fn meadow_timing(field_friction: bool) {
             let ground = physics.collider_mut(fixture.ground).unwrap();
             ground.set_shape(meadow.shape.clone());
             ground.set_position(meadow.pose);
-            ground.set_friction(meadow.friction.unwrap());
+            ground.set_friction(meadow.friction.unwrap()).unwrap();
             if let Some(grid) = &field_grid {
                 physics.register_wheel_ground(fixture.ground, Some(grid.clone())).unwrap();
             }

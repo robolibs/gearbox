@@ -186,7 +186,8 @@ def Xform "World" {{
     fn gap(&self, joint: JointId) -> f64 {
         let physics = self.app.world().resource::<PhysicsWorld>();
         let (j, (a, b)) = (physics.joint(joint).unwrap(), physics.joint_bodies(joint).unwrap());
-        let (pa, pb) = (physics.body(a).unwrap().position(), physics.body(b).unwrap().position());
+        let pa = a.map_or(Pose::IDENTITY, |a| physics.body(a).unwrap().position());
+        let pb = physics.body(b).unwrap().position();
         (pa.translation + pa.rotation * j.frame1().translation).distance(pb.translation + pb.rotation * j.frame2().translation)
     }
 }

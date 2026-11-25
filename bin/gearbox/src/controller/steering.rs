@@ -146,7 +146,9 @@ fn joint_data(
     pair: (BodyId, BodyId),
 ) -> Option<(&dyn Joint, BodyId)> {
     let id = physics.joint_between(pair.0, pair.1)?;
-    let (parent, _) = physics.joint_bodies(id)?;
+    let (Some(parent), _) = physics.joint_bodies(id)? else {
+        return None;
+    };
     Some((physics.joint(id)?, parent))
 }
 

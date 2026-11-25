@@ -76,10 +76,16 @@ fn log_contacts(
         else {
             continue;
         };
-        let (Some(b1), Some(b2)) = (physics.body(body1), physics.body(body2)) else {
+        let Some(b2) = physics.body(body2) else {
             continue;
         };
-        let a1 = b1.position().transform_point(joint.frame1().translation);
+        let (a1, name1) = match body1 {
+            Some(body1) => {
+                let Some(b1) = physics.body(body1) else { continue };
+                (b1.position().transform_point(joint.frame1().translation), names.get(&body1).cloned().unwrap_or_default())
+            }
+            None => (joint.frame1().translation, "<world>".to_string()),
+        };
         let a2 = b2.position().transform_point(joint.frame2().translation);
         let gap = (a1 - a2).length();
         if gap > 0.002 {
@@ -87,7 +93,7 @@ fn log_contacts(
                 gap,
                 format!(
                     "{} - {}",
-                    names.get(&body1).cloned().unwrap_or_default(),
+                    name1,
                     names.get(&body2).cloned().unwrap_or_default()
                 ),
             ));

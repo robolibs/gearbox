@@ -120,15 +120,17 @@ mod tests {
         let extra = physics.insert_body(BodyDesc::dynamic());
         physics.entity_to_body.insert(chassis, a);
         physics.entity_to_body.insert(wheel, b);
-        physics.insert_joint(
-            a,
-            b,
-            JointDesc::new(
-                JointKind::Revolute { axis: DVec3::X },
-                Pose::from_translation(DVec3::X),
-                Pose::IDENTITY,
-            ),
-        );
+        physics
+            .insert_joint(
+                Some(a),
+                b,
+                JointDesc::new(
+                    JointKind::Revolute { axis: DVec3::X },
+                    Pose::from_translation(DVec3::X),
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
         physics.body_mut(extra).unwrap().set_linvel(DVec3::Z, true);
         app.insert_resource(physics)
             .insert_resource(super::super::PhysicsActive(false))

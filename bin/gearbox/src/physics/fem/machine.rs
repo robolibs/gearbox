@@ -64,7 +64,7 @@ fn reject_external_joints(
             let Some((a, b)) = physics.joint_bodies(id) else {
                 continue;
             };
-            if owned.contains(&a) != owned.contains(&b)
+            if a.is_some_and(|a| owned.contains(&a)) != owned.contains(&b)
                 && physics.joint(id).is_some_and(|joint| joint.is_enabled())
             {
                 return Err(format!(
@@ -283,11 +283,13 @@ mod tests {
         let own = physics.insert_body(BodyDesc::dynamic().entity(entity));
         let foreign = physics.insert_body(BodyDesc::dynamic());
         physics.entity_to_body.insert(entity, own);
-        let joint = physics.insert_joint(
-            own,
-            foreign,
-            JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::IDENTITY),
-        );
+        let joint = physics
+            .insert_joint(
+                Some(own),
+                foreign,
+                JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::IDENTITY),
+            )
+            .unwrap();
         world.insert_resource(physics);
         let bodies = HashSet::from([entity]);
         assert!(reject_external_joints(&mut world, &bodies, &HashSet::new()).is_err());

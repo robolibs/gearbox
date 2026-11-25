@@ -46,15 +46,17 @@ fn fixture(grounded: bool) -> (MollaBackend, BodyId, Vec<BodyId>) {
             inertia: Inertia::Principal(DVec3::splat(0.3)),
         });
         let sprocket = physics.insert_body(rotor);
-        let joint = physics.insert_joint(
-            chassis,
-            sprocket,
-            JointDesc::new(
-                JointKind::Revolute { axis: DVec3::X },
-                Pose::from_translation(offset),
-                Pose::IDENTITY,
-            ),
-        );
+        let joint = physics
+            .insert_joint(
+                Some(chassis),
+                sprocket,
+                JointDesc::new(
+                    JointKind::Revolute { axis: DVec3::X },
+                    Pose::from_translation(offset),
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
         physics
             .configure_track(TrackForceDesc {
                 carrier: chassis,
@@ -79,7 +81,7 @@ fn fixture(grounded: bool) -> (MollaBackend, BodyId, Vec<BodyId>) {
 
 fn run(physics: &mut dyn PhysicsBackend, count: usize) {
     for _ in 0..count {
-        physics.step(&|_, _| false);
+        physics.step(&|_, _| false).unwrap();
     }
 }
 

@@ -31,7 +31,7 @@ fn settling(viewer: bool, antipodal: bool) {
             let ground = physics.collider_mut(fixture.ground).unwrap();
             ground.set_shape(meadow.shape);
             ground.set_position(meadow.pose);
-            ground.set_friction(meadow.friction.unwrap());
+            ground.set_friction(meadow.friction.unwrap()).unwrap();
         }
         crate::load::benchmark_align_machine(
             &mut fixture.app,

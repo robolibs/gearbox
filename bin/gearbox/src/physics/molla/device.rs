@@ -15,6 +15,9 @@ pub(super) enum MollaDevice {
     Connector(md::ConnectorId),
     Copter(md::CopterId),
     Drag(md::DragId),
+    Thruster(md::ThrusterId),
+    ReactionWheel(md::ReactionWheelId),
+    Spacecraft(md::SpacecraftId),
 }
 
 fn copter_command(c: CopterCommand) -> md::CopterCommand {
@@ -397,6 +400,291 @@ impl MollaBackend {
             MollaDevice::Drag(d) => {
                 devices.aero.remove(d);
             }
+            MollaDevice::Thruster(t) => {
+                devices.thrusters.remove(t);
+            }
+            MollaDevice::ReactionWheel(w) => {
+                devices.reaction_wheels.remove(w);
+            }
+            MollaDevice::Spacecraft(s) => {
+                devices.spacecraft.remove(s);
+            }
         }
+    }
+
+    pub(super) fn device_insert_thruster(&mut self, desc: ThrusterDesc) -> Result<DeviceId, String> {
+        let body = self.bodies.get(&desc.body).ok_or("unknown thruster body")?.handle;
+        let spec = md::ThrusterSpec {
+            body,
+            frame: convert::transform(desc.frame),
+            max_thrust: desc.max_thrust,
+            specific_impulse: desc.specific_impulse,
+            propellant_mass: desc.propellant_mass,
+            deplete_body_mass: desc.deplete_body_mass,
+            min_impulse_bit: desc.min_impulse_bit,
+            response_time: desc.response_time,
+        };
+        let id = {
+            let mut world = self.shared.world();
+            let RigidWorld { scene, devices, .. } = &mut *world;
+            devices.thrusters.insert(scene, spec).map_err(error)?
+        };
+        Ok(self.add_device(MollaDevice::Thruster(id)))
+    }
+
+    pub(super) fn device_set_thruster_throttle(&mut self, id: DeviceId, throttle: f64) -> Result<(), String> {
+        let MollaDevice::Thruster(t) = self.device(id)? else {
+            return Err("device is not a thruster".into());
+        };
+        self.shared.world().devices.thrusters.set_throttle(t, throttle).map_err(error)
+    }
+
+    pub(super) fn device_fire_thruster_pulse(&mut self, id: DeviceId, throttle: f64, duration: f64) -> Result<(), String> {
+        let MollaDevice::Thruster(t) = self.device(id)? else {
+            return Err("device is not a thruster".into());
+        };
+        self.shared.world().devices.thrusters.fire_pulse(t, throttle, duration).map_err(error)
+    }
+
+    pub(super) fn device_thruster_output(&self, id: DeviceId) -> Option<ThrusterOutput> {
+        let MollaDevice::Thruster(t) = self.device(id).ok()? else { return None };
+        let r = self.shared.world().devices.thrusters.reading(t)?;
+        Some(ThrusterOutput {
+            throttle: r.throttle,
+            thrust: r.thrust,
+            mass_flow: r.mass_flow,
+            propellant_remaining: r.propellant_remaining,
+            impulse_total: r.impulse_total,
+            world_force: dvec(r.world_force),
+            world_torque: dvec(r.world_torque),
+            starved: r.starved,
+        })
+    }
+
+    pub(super) fn device_insert_reaction_wheel(&mut self, desc: ReactionWheelDesc) -> Result<DeviceId, String> {
+        let body = self.bodies.get(&desc.body).ok_or("unknown reaction wheel body")?.handle;
+        let spec = md::ReactionWheelSpec {
+            body,
+            axis: vec(desc.axis),
+            inertia: desc.inertia,
+            max_torque: desc.max_torque,
+            max_speed: desc.max_speed,
+            initial_speed: desc.initial_speed,
+            gimbal: desc.gimbal.map(|g| md::GimbalSpec {
+                axis: vec(g.axis),
+                max_rate: g.max_rate,
+                initial_angle: g.initial_angle,
+            }),
+        };
+        let id = {
+            let mut world = self.shared.world();
+            let RigidWorld { scene, devices, .. } = &mut *world;
+            devices.reaction_wheels.insert(scene, spec).map_err(error)?
+        };
+        Ok(self.add_device(MollaDevice::ReactionWheel(id)))
+    }
+
+    pub(super) fn device_command_reaction_wheel(
+        &mut self,
+        id: DeviceId,
+        cmd: ReactionWheelCommand,
+    ) -> Result<(), String> {
+        let MollaDevice::ReactionWheel(w) = self.device(id)? else {
+            return Err("device is not a reaction wheel".into());
+        };
+        let cmd = match cmd {
+            ReactionWheelCommand::Torque(t) => md::ReactionWheelCommand::Torque(t),
+            ReactionWheelCommand::Speed(s) => md::ReactionWheelCommand::Speed(s),
+        };
+        self.shared.world().devices.reaction_wheels.command(w, cmd).map_err(error)
+    }
+
+    pub(super) fn device_reaction_wheel_output(&self, id: DeviceId) -> Option<ReactionWheelOutput> {
+        let MollaDevice::ReactionWheel(w) = self.device(id).ok()? else { return None };
+        let r = self.shared.world().devices.reaction_wheels.reading(w)?;
+        Some(ReactionWheelOutput {
+            speed: r.speed,
+            momentum: r.momentum,
+            spin_axis: dvec(r.spin_axis),
+            gimbal_angle: r.gimbal_angle,
+            gimbal_rate: r.gimbal_rate,
+            applied_torque: r.applied_torque,
+            gyroscopic_torque: dvec(r.gyroscopic_torque),
+            world_torque: dvec(r.world_torque),
+            saturated: r.saturated,
+        })
+    }
+
+    pub(super) fn device_insert_spacecraft(&mut self, desc: SpacecraftDesc) -> Result<DeviceId, String> {
+        let body = self.bodies.get(&desc.body).ok_or("unknown spacecraft body")?.handle;
+        let thrusters = desc
+            .thrusters
+            .iter()
+            .map(|&id| match self.device(id)? {
+                MollaDevice::Thruster(t) => Ok(t),
+                _ => Err("spacecraft thrusters must be thruster devices".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let reaction_wheels = desc
+            .reaction_wheels
+            .iter()
+            .map(|&id| match self.device(id)? {
+                MollaDevice::ReactionWheel(w) => Ok(w),
+                _ => Err("spacecraft reaction_wheels must be reaction wheel devices".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let l = desc.limits;
+        let spec = md::SpacecraftSpec {
+            body,
+            frame: convert::transform(desc.frame),
+            thrusters,
+            reaction_wheels,
+            limits: md::SpacecraftLimits {
+                max_linear_speed: l.max_linear_speed,
+                max_angular_speed: l.max_angular_speed,
+                position_frequency: l.position_frequency,
+                attitude_frequency: l.attitude_frequency,
+                velocity_gain: l.velocity_gain,
+                angular_rate_gain: l.angular_rate_gain,
+                desaturation_gain: l.desaturation_gain,
+                force_weight: l.force_weight,
+                torque_weight: l.torque_weight,
+                regularization: l.regularization,
+            },
+        };
+        let id = {
+            let mut world = self.shared.world();
+            let RigidWorld { scene, devices, .. } = &mut *world;
+            devices
+                .spacecraft
+                .insert(scene, &devices.thrusters, &devices.reaction_wheels, spec)
+                .map_err(error)?
+        };
+        Ok(self.add_device(MollaDevice::Spacecraft(id)))
+    }
+
+    pub(super) fn device_command_spacecraft(
+        &mut self,
+        id: DeviceId,
+        cmd: SpacecraftCommand,
+    ) -> Result<(), String> {
+        let MollaDevice::Spacecraft(s) = self.device(id)? else {
+            return Err("device is not a spacecraft controller".into());
+        };
+        let cmd = match cmd {
+            SpacecraftCommand::Off => md::SpacecraftCommand::Off,
+            SpacecraftCommand::Wrench { force, torque } => md::SpacecraftCommand::Wrench {
+                force: vec(force),
+                torque: vec(torque),
+            },
+            SpacecraftCommand::RateHold { linear_velocity, angular_velocity } => {
+                md::SpacecraftCommand::RateHold {
+                    linear_velocity: vec(linear_velocity),
+                    angular_velocity: vec(angular_velocity),
+                }
+            }
+            SpacecraftCommand::PoseHold { position, orientation } => {
+                md::SpacecraftCommand::PoseHold {
+                    position: vec(position),
+                    orientation,
+                }
+            }
+            SpacecraftCommand::DesaturateWheels { position, orientation } => {
+                md::SpacecraftCommand::DesaturateWheels {
+                    position: position.map(vec),
+                    orientation,
+                }
+            }
+        };
+        self.shared.world().devices.spacecraft.command(s, cmd).map_err(error)
+    }
+
+    pub(super) fn device_spacecraft_output(&self, id: DeviceId) -> Option<SpacecraftOutput> {
+        let MollaDevice::Spacecraft(s) = self.device(id).ok()? else { return None };
+        let r = self.shared.world().devices.spacecraft.reading(s)?;
+        let command = match r.command {
+            md::SpacecraftCommand::Off => SpacecraftCommand::Off,
+            md::SpacecraftCommand::Wrench { force, torque } => SpacecraftCommand::Wrench {
+                force: dvec(force),
+                torque: dvec(torque),
+            },
+            md::SpacecraftCommand::RateHold { linear_velocity, angular_velocity } => {
+                SpacecraftCommand::RateHold {
+                    linear_velocity: dvec(linear_velocity),
+                    angular_velocity: dvec(angular_velocity),
+                }
+            }
+            md::SpacecraftCommand::PoseHold { position, orientation } => {
+                SpacecraftCommand::PoseHold {
+                    position: dvec(position),
+                    orientation,
+                }
+            }
+            md::SpacecraftCommand::DesaturateWheels { position, orientation } => {
+                SpacecraftCommand::DesaturateWheels {
+                    position: position.map(dvec),
+                    orientation,
+                }
+            }
+            md::SpacecraftCommand::Trajectory { position, orientation, .. } => {
+                SpacecraftCommand::PoseHold {
+                    position: dvec(position),
+                    orientation,
+                }
+            }
+        };
+        Some(SpacecraftOutput {
+            command,
+            desired_force: dvec(r.desired_force),
+            desired_torque: dvec(r.desired_torque),
+            allocated_force: dvec(r.allocated_force),
+            allocated_torque: dvec(r.allocated_torque),
+            wheel_torque: dvec(r.wheel_torque),
+            rcs_torque: dvec(r.rcs_torque),
+            total_wheel_momentum: dvec(r.total_wheel_momentum),
+            saturated: r.saturated,
+        })
+    }
+
+    pub(super) fn device_set_orbital_field(&mut self, field: OrbitalFieldDesc) -> Result<(), String> {
+        let field = match field {
+            OrbitalFieldDesc::None => md::OrbitalField::None,
+            OrbitalFieldDesc::ClohessyWiltshire {
+                mean_motion,
+                radial_axis,
+                along_track_axis,
+                origin,
+                gravity_gradient,
+            } => md::OrbitalField::ClohessyWiltshire {
+                mean_motion,
+                radial_axis: vec(radial_axis),
+                along_track_axis: vec(along_track_axis),
+                origin: vec(origin),
+                gravity_gradient,
+            },
+            OrbitalFieldDesc::CentralGravity {
+                center,
+                mu,
+                min_radius,
+                gravity_gradient,
+            } => md::OrbitalField::CentralGravity {
+                center: vec(center),
+                mu,
+                min_radius,
+                j2: None,
+                gravity_gradient,
+            },
+        };
+        self.shared.world().devices.orbital.set_field(field).map_err(error)
+    }
+
+    pub(super) fn device_orbital_output(&self, body: BodyId) -> Option<OrbitalOutput> {
+        let handle = self.bodies.get(&body)?.handle;
+        let r = self.shared.world().devices.orbital.reading(handle)?;
+        Some(OrbitalOutput {
+            acceleration: dvec(r.acceleration),
+            force: dvec(r.force),
+            torque: dvec(r.torque),
+        })
     }
 }

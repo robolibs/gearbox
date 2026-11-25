@@ -277,6 +277,110 @@ pub enum CombineRule {
     Max,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrictionCoefficients {
+    pub mu_static: f64,
+    pub mu_dynamic: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DistanceLimits {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConeLimits {
+    pub angle0: Option<f64>,
+    pub angle1: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BreakLimits {
+    pub force: Option<f64>,
+    pub torque: Option<f64>,
+}
+
+/// A 6-DOF wrench (force in N, torque in N·m) in world axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpatialWrench {
+    pub linear: DVec3,
+    pub angular: DVec3,
+}
+
+/// Frame-average and peak world joint wrenches about the authored endpoint anchors.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointReaction {
+    pub child: SpatialWrench,
+    pub parent: SpatialWrench,
+    pub sample_dt: f64,
+    pub peak_force: f64,
+    pub peak_torque: f64,
+}
+
+/// One substep world reaction sample about the authored endpoint anchors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointReactionSample {
+    pub joint: JointId,
+    pub child: SpatialWrench,
+    pub parent: SpatialWrench,
+    /// Parent and child anchor positions at the substep's force-evaluation pose.
+    pub anchors: [DVec3; 2],
+    pub substep: usize,
+    /// End time relative to the start of the frame, in seconds.
+    pub time_offset: f64,
+    pub sample_dt: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DistanceBound {
+    #[default]
+    Inactive,
+    Minimum,
+    Maximum,
+    Equality,
+}
+
+/// Valid solved frame's radial reaction on the child, in world coordinates and N.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DistanceReading {
+    pub separation: f64,
+    pub violation: f64,
+    pub active: DistanceBound,
+    pub force: DVec3,
+    pub sample_dt: f64,
+}
+
+/// Valid solved frame's cone state and world-space child torque in N·m.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConeReading {
+    pub swing: [f64; 2],
+    pub violation: f64,
+    pub active: bool,
+    pub torque: DVec3,
+    pub sample_dt: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointBreakTrigger {
+    Force,
+    Torque,
+    Both,
+}
+
+/// Committed joint break event, retained until explicitly drained.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointBreakEvent {
+    /// Zero-based successful outer-step index; sample times are relative to this frame.
+    pub frame: u64,
+    pub joint: JointId,
+    pub parent: Option<BodyId>,
+    pub child: BodyId,
+    pub trigger: JointBreakTrigger,
+    pub limits: BreakLimits,
+    pub sample: JointReactionSample,
+}
+
 #[derive(Clone, Debug)]
 pub struct ColliderDesc {
     pub shape: Shape,
@@ -284,6 +388,7 @@ pub struct ColliderDesc {
     pub pose: Pose,
     pub parent: Option<BodyId>,
     pub friction: Option<f64>,
+    pub friction_coefficients: Option<FrictionCoefficients>,
     pub restitution: Option<f64>,
     pub friction_combine: Option<CombineRule>,
     pub density: Option<f64>,
@@ -300,6 +405,7 @@ impl ColliderDesc {
             pose: Pose::IDENTITY,
             parent: None,
             friction: None,
+            friction_coefficients: None,
             restitution: None,
             friction_combine: None,
             density: None,
@@ -326,6 +432,11 @@ impl ColliderDesc {
 
     pub fn friction(mut self, friction: f64) -> Self {
         self.friction = Some(friction);
+        self
+    }
+
+    pub fn friction_coefficients(mut self, friction: FrictionCoefficients) -> Self {
+        self.friction_coefficients = Some(friction);
         self
     }
 
@@ -488,12 +599,14 @@ pub struct JointDesc {
     /// Close an articulation loop without adding a reduced-coordinate edge.
     pub loop_closure: bool,
     /// Spherical swing half-angles (rad) toward the next two axes after
-    /// the cone axis; `None` swings freely.
-    pub cone_limits: [Option<f64>; 2],
-    /// Distance joint bounds between the anchors (m).
-    pub distance_limits: [Option<f64>; 2],
-    /// Force (N) and torque (N·m) that break the joint.
-    pub break_limits: [Option<f64>; 2],
+    /// the cone axis; `None` means no explicitly authored cone setting.
+    pub cone_limits: Option<ConeLimits>,
+    /// Distance joint bounds between the anchors (m); `None` means no
+    /// explicitly authored distance setting.
+    pub distance_limits: Option<DistanceLimits>,
+    /// Force (N) and torque (N·m) that break the joint; `None` means no
+    /// explicitly authored break setting.
+    pub break_limits: Option<BreakLimits>,
 }
 
 impl JointDesc {
@@ -507,9 +620,9 @@ impl JointDesc {
             softness: None,
             contacts_enabled: false,
             loop_closure: false,
-            cone_limits: [None; 2],
-            distance_limits: [None; 2],
-            break_limits: [None; 2],
+            cone_limits: None,
+            distance_limits: None,
+            break_limits: None,
         }
     }
 }
@@ -638,6 +751,9 @@ pub trait Collider {
     fn is_sensor(&self) -> bool;
     fn groups(&self) -> CollisionGroups;
     fn friction(&self) -> f64;
+    /// Explicitly authored static/dynamic friction pair; `None` preserves
+    /// legacy scalar authoring.
+    fn friction_coefficients(&self) -> Option<FrictionCoefficients>;
     fn restitution(&self) -> f64;
     fn mass(&self) -> f64;
     fn is_enabled(&self) -> bool;
@@ -649,7 +765,11 @@ pub trait ColliderMut: Collider {
     fn set_shape(&mut self, shape: Shape);
     fn set_position_wrt_parent(&mut self, pose: Pose);
     fn set_position(&mut self, pose: Pose);
-    fn set_friction(&mut self, friction: f64);
+    /// Validates `friction`, writes the legacy scalar and clears any explicit
+    /// static/dynamic pair, even when the scalar already equals `friction`.
+    fn set_friction(&mut self, friction: f64) -> Result<(), String>;
+    /// Sets or clears the explicit static/dynamic friction pair.
+    fn set_friction_coefficients(&mut self, value: Option<FrictionCoefficients>) -> Result<(), String>;
     fn set_restitution(&mut self, restitution: f64);
     fn set_friction_combine_rule(&mut self, rule: CombineRule);
     fn set_density(&mut self, density: f64);
@@ -666,6 +786,10 @@ pub trait Joint {
     fn frame2(&self) -> Pose;
     fn locked_axes(&self) -> JointAxes;
     fn limits(&self, axis: JointAxis) -> Option<[f64; 2]>;
+    fn distance_limits(&self) -> Result<DistanceLimits, String>;
+    fn cone_limits(&self) -> Result<ConeLimits, String>;
+    fn break_limits(&self) -> Result<BreakLimits, String>;
+    fn is_broken(&self) -> Result<bool, String>;
     fn motor(&self, axis: JointAxis) -> Option<Motor>;
     fn contacts_enabled(&self) -> bool;
     fn is_enabled(&self) -> bool;
@@ -675,7 +799,13 @@ pub trait Joint {
 pub trait JointMut: Joint {
     fn set_frame1(&mut self, frame: Pose);
     fn set_frame2(&mut self, frame: Pose);
-    fn set_limits(&mut self, axis: JointAxis, limits: [f64; 2]);
+    fn set_limits(&mut self, axis: JointAxis, limits: Option<[f64; 2]>) -> Result<(), String>;
+    fn set_distance_limits(&mut self, limits: DistanceLimits) -> Result<(), String>;
+    fn set_cone_limits(&mut self, limits: ConeLimits) -> Result<(), String>;
+    fn set_break_limits(&mut self, limits: BreakLimits) -> Result<(), String>;
+    fn repair(&mut self) -> Result<(), String>;
+    /// Returns and clears the last rejected edit from void setters on this handle.
+    fn take_last_error(&mut self) -> Option<String>;
     fn set_motor_model(&mut self, axis: JointAxis, model: MotorModel);
     fn set_motor_velocity(&mut self, axis: JointAxis, target: f64, damping: f64);
     fn set_motor_position(&mut self, axis: JointAxis, target: f64, stiffness: f64, damping: f64);
@@ -979,6 +1109,173 @@ pub struct DragOutput {
     pub wind: DVec3,
 }
 
+// ── Space / Aerospace devices (molla::space) ─────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrusterDesc {
+    pub body: BodyId,
+    /// Nozzle frame in the body frame: `+X` is thrust direction, origin is line-of-action.
+    pub frame: Pose,
+    pub max_thrust: f64,
+    pub specific_impulse: Option<f64>,
+    pub propellant_mass: f64,
+    pub deplete_body_mass: bool,
+    pub min_impulse_bit: f64,
+    pub response_time: f64,
+}
+
+impl ThrusterDesc {
+    pub fn ideal(body: BodyId, frame: Pose, max_thrust: f64) -> Self {
+        Self {
+            body,
+            frame,
+            max_thrust,
+            specific_impulse: None,
+            propellant_mass: 0.0,
+            deplete_body_mass: false,
+            min_impulse_bit: 0.0,
+            response_time: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThrusterOutput {
+    pub throttle: f64,
+    pub thrust: f64,
+    pub mass_flow: f64,
+    pub propellant_remaining: f64,
+    pub impulse_total: f64,
+    pub world_force: DVec3,
+    pub world_torque: DVec3,
+    pub starved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GimbalDesc {
+    pub axis: DVec3,
+    pub max_rate: f64,
+    pub initial_angle: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReactionWheelDesc {
+    pub body: BodyId,
+    pub axis: DVec3,
+    pub inertia: f64,
+    pub max_torque: f64,
+    pub max_speed: f64,
+    pub initial_speed: f64,
+    pub gimbal: Option<GimbalDesc>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReactionWheelCommand {
+    Torque(f64),
+    Speed(f64),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReactionWheelOutput {
+    pub speed: f64,
+    pub momentum: f64,
+    pub spin_axis: DVec3,
+    pub gimbal_angle: f64,
+    pub gimbal_rate: f64,
+    pub applied_torque: f64,
+    pub gyroscopic_torque: DVec3,
+    pub world_torque: DVec3,
+    pub saturated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpacecraftCommand {
+    Off,
+    Wrench { force: DVec3, torque: DVec3 },
+    RateHold { linear_velocity: DVec3, angular_velocity: DVec3 },
+    PoseHold { position: DVec3, orientation: DQuat },
+    DesaturateWheels { position: Option<DVec3>, orientation: DQuat },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpacecraftLimits {
+    pub max_linear_speed: f64,
+    pub max_angular_speed: f64,
+    pub position_frequency: f64,
+    pub attitude_frequency: f64,
+    pub velocity_gain: f64,
+    pub angular_rate_gain: f64,
+    pub desaturation_gain: f64,
+    pub force_weight: f64,
+    pub torque_weight: f64,
+    pub regularization: f64,
+}
+
+impl Default for SpacecraftLimits {
+    fn default() -> Self {
+        Self {
+            max_linear_speed: 5.0,
+            max_angular_speed: 1.0,
+            position_frequency: 0.8,
+            attitude_frequency: 1.5,
+            velocity_gain: 2.0,
+            angular_rate_gain: 3.0,
+            desaturation_gain: 0.5,
+            force_weight: 1.0,
+            torque_weight: 1.0,
+            regularization: 1e-6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpacecraftDesc {
+    pub body: BodyId,
+    pub frame: Pose,
+    pub thrusters: Vec<DeviceId>,
+    pub reaction_wheels: Vec<DeviceId>,
+    pub limits: SpacecraftLimits,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpacecraftOutput {
+    pub command: SpacecraftCommand,
+    pub desired_force: DVec3,
+    pub desired_torque: DVec3,
+    pub allocated_force: DVec3,
+    pub allocated_torque: DVec3,
+    pub wheel_torque: DVec3,
+    pub rcs_torque: DVec3,
+    pub total_wheel_momentum: DVec3,
+    pub saturated: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OrbitalFieldDesc {
+    #[default]
+    None,
+    ClohessyWiltshire {
+        mean_motion: f64,
+        radial_axis: DVec3,
+        along_track_axis: DVec3,
+        origin: DVec3,
+        gravity_gradient: bool,
+    },
+    CentralGravity {
+        center: DVec3,
+        mu: f64,
+        min_radius: f64,
+        gravity_gradient: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OrbitalOutput {
+    pub acceleration: DVec3,
+    pub force: DVec3,
+    pub torque: DVec3,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct WheelForceDesc {
     pub body: BodyId,
@@ -1082,7 +1379,10 @@ pub trait PhysicsBackend: Send + Sync {
     /// Runs `f` on the Molla runtime scene, holding its lock only for the
     /// call.
     fn with_molla_scene(&self, f: &mut dyn FnMut(&molla_sim::runtime::RigidScene));
-    /// Molla handle of a body, for lookups inside `with_molla_scene`.
+    /// Runs `f` on the Molla rigid world mutably, holding its lock only for the
+    /// call. Allows direct access to Molla subsystems (such as aerospace devices).
+    fn with_molla_world_mut(&mut self, f: &mut dyn FnMut(&mut molla_solvers::rigid_world::RigidWorld));
+    /// Molla handle of a body, for lookups inside `with_molla_scene` / `with_molla_world_mut`.
     fn molla_body_handle(&self, body: BodyId) -> Option<molla_sim::runtime::BodyHandle>;
 
     fn configure_track(&mut self, desc: TrackForceDesc) -> Result<(), String>;
@@ -1123,7 +1423,23 @@ pub trait PhysicsBackend: Send + Sync {
     fn set_wind(&mut self, wind: DVec3);
     /// The wind one body flies in; `None` returns it to the world's.
     fn set_body_wind(&mut self, body: BodyId, wind: Option<DVec3>);
-    /// Removes a propeller, belt, connector, copter or drag element.
+    /// Spacecraft thruster (RCS or main engine) on a body.
+    fn insert_thruster(&mut self, desc: ThrusterDesc) -> Result<DeviceId, String>;
+    fn set_thruster_throttle(&mut self, id: DeviceId, throttle: f64) -> Result<(), String>;
+    fn fire_thruster_pulse(&mut self, id: DeviceId, throttle: f64, duration: f64) -> Result<(), String>;
+    fn thruster_output(&self, id: DeviceId) -> Option<ThrusterOutput>;
+    /// Spacecraft reaction wheel or single-gimbal CMG.
+    fn insert_reaction_wheel(&mut self, desc: ReactionWheelDesc) -> Result<DeviceId, String>;
+    fn command_reaction_wheel(&mut self, id: DeviceId, command: ReactionWheelCommand) -> Result<(), String>;
+    fn reaction_wheel_output(&self, id: DeviceId) -> Option<ReactionWheelOutput>;
+    /// 6-DOF spacecraft GNC controller over thrusters and/or reaction wheels.
+    fn insert_spacecraft(&mut self, desc: SpacecraftDesc) -> Result<DeviceId, String>;
+    fn command_spacecraft(&mut self, id: DeviceId, command: SpacecraftCommand) -> Result<(), String>;
+    fn spacecraft_output(&self, id: DeviceId) -> Option<SpacecraftOutput>;
+    /// Orbital gravity / LVLH dynamics field for zero-G rigid worlds.
+    fn set_orbital_field(&mut self, field: OrbitalFieldDesc) -> Result<(), String>;
+    fn orbital_output(&self, body: BodyId) -> Option<OrbitalOutput>;
+    /// Removes a propeller, belt, connector, copter, drag, thruster, reaction wheel or spacecraft device.
     fn remove_device(&mut self, id: DeviceId);
 
     fn configure_wheel(&mut self, desc: WheelForceDesc) -> Result<(), String>;
@@ -1141,7 +1457,21 @@ pub trait PhysicsBackend: Send + Sync {
     fn settings(&self) -> SolverSettings;
     fn set_settings(&mut self, settings: SolverSettings);
     /// Advance by `settings().dt`, skipping contacts of excluded pairs.
-    fn step(&mut self, excluded: PairExcluded<'_>);
+    fn step(&mut self, excluded: PairExcluded<'_>) -> Result<(), String>;
+
+    /// Exclude or re-include contacts between a specific pair of bodies.
+    fn set_body_pair_excluded(&mut self, a: BodyId, b: BodyId, excluded: bool) -> Result<(), String>;
+    /// Exclude or re-include contacts between a specific pair of colliders.
+    fn set_collider_pair_excluded(&mut self, a: ColliderId, b: ColliderId, excluded: bool) -> Result<(), String>;
+
+    /// Enable or disable per-substep joint reaction reconstruction.
+    fn set_reaction_readout(&mut self, enabled: bool) -> Result<(), String>;
+    fn joint_reaction(&self, id: JointId) -> Option<JointReaction>;
+    fn joint_reaction_samples(&self) -> Option<Vec<JointReactionSample>>;
+    fn distance_reading(&self, id: JointId) -> Option<DistanceReading>;
+    fn cone_reading(&self, id: JointId) -> Option<ConeReading>;
+    fn joint_break_events(&self) -> Vec<JointBreakEvent>;
+    fn drain_joint_break_events(&mut self) -> Vec<JointBreakEvent>;
 
     /// Bodies isolated internally during the latest step attempt.
     fn quarantined_bodies(&self) -> Vec<BodyId>;
@@ -1182,12 +1512,12 @@ pub trait PhysicsBackend: Send + Sync {
     fn collider_mut(&mut self, id: ColliderId) -> Option<&mut dyn ColliderMut>;
     fn colliders(&self) -> Vec<ColliderId>;
 
-    fn insert_joint(&mut self, body1: BodyId, body2: BodyId, desc: JointDesc) -> JointId;
+    fn insert_joint(&mut self, parent: Option<BodyId>, child: BodyId, desc: JointDesc) -> Result<JointId, String>;
     fn remove_joint(&mut self, id: JointId);
     fn joint(&self, id: JointId) -> Option<&dyn Joint>;
     /// `wake` wakes the jointed bodies.
     fn joint_mut(&mut self, id: JointId, wake: bool) -> Option<&mut dyn JointMut>;
-    fn joint_bodies(&self, id: JointId) -> Option<(BodyId, BodyId)>;
+    fn joint_bodies(&self, id: JointId) -> Option<(Option<BodyId>, BodyId)>;
     fn joints(&self) -> Vec<JointId>;
     /// Whether the engine solves this joint in reduced coordinates.
     fn joint_is_reduced(&self, id: JointId) -> bool;
@@ -1195,7 +1525,7 @@ pub trait PhysicsBackend: Send + Sync {
     fn joint_between(&self, a: BodyId, b: BodyId) -> Option<JointId> {
         self.joints().into_iter().find(|id| {
             self.joint_bodies(*id)
-                .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
+                .is_some_and(|(x, y)| (x == Some(a) && y == b) || (x == Some(b) && y == a))
         })
     }
 
@@ -1205,7 +1535,7 @@ pub trait PhysicsBackend: Send + Sync {
             .into_iter()
             .filter(|id| {
                 self.joint_bodies(*id)
-                    .is_some_and(|(x, y)| (x == a && y == b) || (x == b && y == a))
+                    .is_some_and(|(x, y)| (x == Some(a) && y == b) || (x == Some(b) && y == a))
             })
             .collect()
     }
@@ -1242,5 +1572,12 @@ impl<'a> dyn PhysicsBackend + 'a {
         let (mut f, mut out) = (Some(f), None);
         self.with_molla_scene(&mut |scene| out = f.take().map(|f| f(scene)));
         out.expect("with_molla_scene runs its closure once")
+    }
+
+    /// `f` on the Molla rigid world mutably, under its lock.
+    pub fn molla_world_mut<R>(&mut self, f: impl FnOnce(&mut molla_solvers::rigid_world::RigidWorld) -> R) -> R {
+        let (mut f, mut out) = (Some(f), None);
+        self.with_molla_world_mut(&mut |world| out = f.take().map(|f| f(world)));
+        out.expect("with_molla_world_mut runs its closure once")
     }
 }

@@ -54,7 +54,8 @@ fn material_sync_preserves_runtime_override_until_authored_input_changes() {
         .resource_mut::<PhysicsWorld>()
         .collider_mut(id)
         .unwrap()
-        .set_friction(1.1);
+        .set_friction(1.1)
+        .unwrap();
     apply(&mut app);
     assert_eq!(friction(&app, id), 1.1);
     app.world_mut()
@@ -67,7 +68,8 @@ fn material_sync_preserves_runtime_override_until_authored_input_changes() {
         .resource_mut::<PhysicsWorld>()
         .collider_mut(id)
         .unwrap()
-        .set_friction(1.2);
+        .set_friction(1.2)
+        .unwrap();
     app.world_mut()
         .get_mut::<UsdCollider>(entity)
         .unwrap()

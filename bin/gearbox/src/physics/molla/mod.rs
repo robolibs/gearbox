@@ -40,6 +40,7 @@ fn apply(result: molla_core::Result<()>) {
 
 pub struct MollaBackend {
     shared: Shared,
+    gpu: bool,
     bodies: BTreeMap<BodyId, BodyAccess>,
     colliders: BTreeMap<ColliderId, ColliderAccess>,
     joints: BTreeMap<JointId, JointAccess>,
@@ -67,16 +68,19 @@ const SLEEP: molla_solvers::rigid_world::SleepSettings =
 
 impl Default for MollaBackend {
     fn default() -> Self {
-        let mut world = RigidWorld::new().expect("Molla world initialization");
-        // Contacts stay penalty forces with regularized friction, with no
-        // impact arrest at onset, and corrected rates are not re-solved for
-        // world momentum.
-        world.solver.regularized_friction = true;
-        world.solver.contact_impacts = false;
-        world.solver.momentum_transport = false;
-        world.set_sleep_settings(Some(SLEEP)).expect("Molla sleep settings");
+        let mut backend = Self::new_cpu().expect("Molla CPU world initialization");
+        // Legacy gearbox default keeps penalty contacts with regularized friction,
+        // no impact arrest at onset, and no momentum transport re-solve.
+        backend.set_solver_modes(false, false);
+        backend
+    }
+}
+
+impl MollaBackend {
+    fn from_world(world: RigidWorld, gpu: bool) -> Self {
         Self {
             shared: Shared(Arc::new(Mutex::new(world))),
+            gpu,
             bodies: BTreeMap::new(),
             colliders: BTreeMap::new(),
             joints: BTreeMap::new(),
@@ -93,9 +97,37 @@ impl Default for MollaBackend {
             },
         }
     }
-}
 
-impl MollaBackend {
+    /// Explicitly construct a CPU `RigidWorld` via `RigidWorld::from_scene`.
+    pub fn new_cpu() -> Result<Self, String> {
+        let scene = rt::RigidScene::new().map_err(|e| e.to_string())?;
+        let mut world = RigidWorld::from_scene(scene).map_err(|e| e.to_string())?;
+        world.solver.regularized_friction = true;
+        world
+            .set_sleep_settings(Some(SLEEP))
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_world(world, false))
+    }
+
+    /// Explicitly construct a GPU `RigidWorld` sharing immutable programs via `engine`.
+    /// Never falls back implicitly to CPU on GPU rejection.
+    pub fn new_gpu(engine: Arc<molla_compute::Engine>) -> Result<Self, String> {
+        let scene = rt::RigidScene::new().map_err(|e| e.to_string())?;
+        let world = RigidWorld::from_scene_gpu(scene, engine).map_err(|e| e.to_string())?;
+        Ok(Self::from_world(world, true))
+    }
+
+    pub fn is_gpu(&self) -> bool {
+        self.gpu
+    }
+
+    /// Configure contact impact arrest and momentum transport on the underlying solver.
+    pub fn set_solver_modes(&mut self, contact_impacts: bool, momentum_transport: bool) {
+        let mut world = self.shared.world();
+        world.solver.contact_impacts = contact_impacts;
+        world.solver.momentum_transport = momentum_transport;
+    }
+
     /// The runtime collider `desc` describes, or `None` for a shape that
     /// cannot be built or a parent body that is gone.
     fn molla_collider(&self, desc: ColliderDesc) -> Option<rt::ColliderDesc> {
@@ -106,6 +138,9 @@ impl MollaBackend {
         };
         collider.pose = convert::transform(desc.pose);
         collider.friction = desc.friction.unwrap_or(0.5);
+        collider.contact_material.friction = desc
+            .friction_coefficients
+            .map(convert::friction_coefficients);
         collider.restitution = desc.restitution.unwrap_or(0.0);
         collider.mass = sim::ColliderMass::Density(desc.density.unwrap_or(1.0));
         collider.contact_material.friction_combine =
@@ -224,6 +259,42 @@ impl PhysicsBackend for MollaBackend {
     fn set_body_wind(&mut self, body: BodyId, wind: Option<DVec3>) {
         self.device_set_body_wind(body, wind);
     }
+    fn insert_thruster(&mut self, desc: ThrusterDesc) -> Result<DeviceId, String> {
+        self.device_insert_thruster(desc)
+    }
+    fn set_thruster_throttle(&mut self, id: DeviceId, throttle: f64) -> Result<(), String> {
+        self.device_set_thruster_throttle(id, throttle)
+    }
+    fn fire_thruster_pulse(&mut self, id: DeviceId, throttle: f64, duration: f64) -> Result<(), String> {
+        self.device_fire_thruster_pulse(id, throttle, duration)
+    }
+    fn thruster_output(&self, id: DeviceId) -> Option<ThrusterOutput> {
+        self.device_thruster_output(id)
+    }
+    fn insert_reaction_wheel(&mut self, desc: ReactionWheelDesc) -> Result<DeviceId, String> {
+        self.device_insert_reaction_wheel(desc)
+    }
+    fn command_reaction_wheel(&mut self, id: DeviceId, command: ReactionWheelCommand) -> Result<(), String> {
+        self.device_command_reaction_wheel(id, command)
+    }
+    fn reaction_wheel_output(&self, id: DeviceId) -> Option<ReactionWheelOutput> {
+        self.device_reaction_wheel_output(id)
+    }
+    fn insert_spacecraft(&mut self, desc: SpacecraftDesc) -> Result<DeviceId, String> {
+        self.device_insert_spacecraft(desc)
+    }
+    fn command_spacecraft(&mut self, id: DeviceId, command: SpacecraftCommand) -> Result<(), String> {
+        self.device_command_spacecraft(id, command)
+    }
+    fn spacecraft_output(&self, id: DeviceId) -> Option<SpacecraftOutput> {
+        self.device_spacecraft_output(id)
+    }
+    fn set_orbital_field(&mut self, field: OrbitalFieldDesc) -> Result<(), String> {
+        self.device_set_orbital_field(field)
+    }
+    fn orbital_output(&self, body: BodyId) -> Option<OrbitalOutput> {
+        self.device_orbital_output(body)
+    }
     fn remove_device(&mut self, id: DeviceId) {
         self.device_remove(id);
     }
@@ -308,10 +379,13 @@ impl PhysicsBackend for MollaBackend {
             .map_err(|e| e.to_string())
     }
     fn name(&self) -> &'static str {
-        "molla"
+        if self.gpu { "molla-gpu" } else { "molla" }
     }
     fn with_molla_scene(&self, f: &mut dyn FnMut(&rt::RigidScene)) {
         f(&self.shared.world().scene);
+    }
+    fn with_molla_world_mut(&mut self, f: &mut dyn FnMut(&mut RigidWorld)) {
+        f(&mut self.shared.world());
     }
     fn molla_body_handle(&self, body: BodyId) -> Option<rt::BodyHandle> {
         self.bodies.get(&body).map(|body| body.handle)
@@ -333,15 +407,22 @@ impl PhysicsBackend for MollaBackend {
         self.shared.world().solver.substeps = settings.internal_iterations.clamp(1, 64) * 2;
         self.settings = settings;
     }
-    fn step(&mut self, excluded: PairExcluded<'_>) {
+    fn step(&mut self, excluded: PairExcluded<'_>) -> Result<(), String> {
         self.wheel_step_dt = self.settings.dt;
         *self.contacts.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
-        let result = self.shared.world().step_filtered(self.settings.dt, |a, b| {
-            a.zip(b)
-                .is_some_and(|(a, b)| excluded(BodyId(a.to_bits()), BodyId(b.to_bits())))
-        });
+        let result = if self.gpu {
+            // GPU rigid runtime uses scene collision permissions rather than host filter callbacks.
+            self.shared.world().step(self.settings.dt)
+        } else {
+            self.shared.world().step_filtered(self.settings.dt, |a, b| {
+                a.zip(b)
+                    .is_some_and(|(a, b)| excluded(BodyId(a.to_bits()), BodyId(b.to_bits())))
+            })
+        };
         if let Err(error) = result {
-            bevy::log::error!("molla: step rejected: {error}");
+            let msg = error.to_string();
+            bevy::log::error!("molla: step rejected: {msg}");
+            return Err(msg);
         }
         if !self.breakable.is_empty() {
             let world = self.shared.world();
@@ -354,6 +435,73 @@ impl PhysicsBackend for MollaBackend {
                 !broken
             });
         }
+        Ok(())
+    }
+    fn set_body_pair_excluded(&mut self, a: BodyId, b: BodyId, excluded: bool) -> Result<(), String> {
+        let a = self.bodies.get(&a).ok_or("unknown body handle")?.handle;
+        let b = self.bodies.get(&b).ok_or("unknown body handle")?.handle;
+        self.shared
+            .world()
+            .scene
+            .set_body_pair_excluded(a, b, excluded)
+            .map_err(|e| e.to_string())
+    }
+    fn set_collider_pair_excluded(
+        &mut self,
+        a: ColliderId,
+        b: ColliderId,
+        excluded: bool,
+    ) -> Result<(), String> {
+        let a = self.colliders.get(&a).ok_or("unknown collider handle")?.handle;
+        let b = self.colliders.get(&b).ok_or("unknown collider handle")?.handle;
+        self.shared
+            .world()
+            .scene
+            .set_collider_pair_excluded(a, b, excluded)
+            .map_err(|e| e.to_string())
+    }
+    fn set_reaction_readout(&mut self, enabled: bool) -> Result<(), String> {
+        self.shared
+            .world()
+            .set_reaction_readout(enabled)
+            .map_err(|e| e.to_string())
+    }
+    fn joint_reaction(&self, id: JointId) -> Option<JointReaction> {
+        let handle = self.joints.get(&id)?.handle;
+        let world = self.shared.world();
+        world.joint_reaction(handle).map(convert::reaction_back)
+    }
+    fn joint_reaction_samples(&self) -> Option<Vec<JointReactionSample>> {
+        let world = self.shared.world();
+        world
+            .joint_reaction_samples()
+            .map(|samples| samples.iter().map(convert::reaction_sample_back).collect())
+    }
+    fn distance_reading(&self, id: JointId) -> Option<DistanceReading> {
+        let handle = self.joints.get(&id)?.handle;
+        let world = self.shared.world();
+        world.distance_reading(handle).map(convert::distance_reading_back)
+    }
+    fn cone_reading(&self, id: JointId) -> Option<ConeReading> {
+        let handle = self.joints.get(&id)?.handle;
+        let world = self.shared.world();
+        world.cone_reading(handle).map(convert::cone_reading_back)
+    }
+    fn joint_break_events(&self) -> Vec<JointBreakEvent> {
+        let world = self.shared.world();
+        world
+            .joint_break_events()
+            .iter()
+            .map(convert::break_event_back)
+            .collect()
+    }
+    fn drain_joint_break_events(&mut self) -> Vec<JointBreakEvent> {
+        let mut world = self.shared.world();
+        world
+            .drain_joint_break_events()
+            .iter()
+            .map(convert::break_event_back)
+            .collect()
     }
     fn insert_body(&mut self, desc: BodyDesc) -> BodyId {
         let entity = desc.entity;
@@ -516,9 +664,12 @@ impl PhysicsBackend for MollaBackend {
     fn colliders(&self) -> Vec<ColliderId> {
         self.colliders.keys().copied().collect()
     }
-    fn insert_joint(&mut self, body1: BodyId, body2: BodyId, desc: JointDesc) -> JointId {
-        let parent = self.bodies[&body1].handle;
-        let child = self.bodies[&body2].handle;
+    fn insert_joint(&mut self, body1: Option<BodyId>, body2: BodyId, desc: JointDesc) -> Result<JointId, String> {
+        let parent = match body1 {
+            Some(id) => Some(self.bodies.get(&id).ok_or("unknown parent body handle")?.handle),
+            None => None,
+        };
+        let child = self.bodies.get(&body2).ok_or("unknown child body handle")?.handle;
         let (kind, axis) = match desc.kind {
             JointKind::Revolute { axis } => (sim::JointType::Revolute, axis),
             JointKind::Prismatic { axis } => (sim::JointType::Prismatic, axis),
@@ -530,7 +681,7 @@ impl PhysicsBackend for MollaBackend {
         let handle = {
             let mut world = self.shared.world();
             let runtime = rt::JointDesc {
-                parent: Some(parent),
+                parent,
                 child,
                 kind,
                 axis,
@@ -539,84 +690,130 @@ impl PhysicsBackend for MollaBackend {
             };
             // A distance joint is always outside the tree and has no compliance.
             let handle = if desc.loop_closure && desc.kind != JointKind::Distance {
-                let (natural_frequency, damping_ratio) = desc.softness.unwrap_or((30.0, 1.0));
-                world.scene.insert_loop_joint(
-                    runtime,
-                    jc::JointSoftness {
-                        natural_frequency,
-                        damping_ratio,
-                    },
-                )
+                match desc.softness {
+                    Some((natural_frequency, damping_ratio)) => world.scene.insert_loop_joint(
+                        runtime,
+                        jc::JointSoftness {
+                            natural_frequency,
+                            damping_ratio,
+                        },
+                    ),
+                    None => world.scene.insert_rigid_loop_joint(runtime),
+                }
             } else {
                 world.scene.insert_joint(runtime)
             }
-            .expect("invalid Molla joint topology");
-            if let JointKind::Generic { locked } = desc.kind {
-                apply(
+            .map_err(|e| e.to_string())?;
+
+            let configure = (|| -> molla_core::Result<()> {
+                if let JointKind::Generic { locked } = desc.kind {
                     world
                         .scene
-                        .set_joint_locked_axes(handle, jc::JointAxes(locked.0)),
-                );
-            }
-            apply(world.scene.set_joint_settings(
-                handle,
-                rt::JointSettings {
-                    enabled: true,
-                    contacts_enabled: desc.contacts_enabled,
-                },
-            ));
-            let [angle0, angle1] = desc.cone_limits;
-            if angle0.or(angle1).is_some() {
-                apply(world.scene.set_cone_limits(handle, jc::SphericalConeLimits { angle0, angle1 }));
-            }
-            let [min, max] = desc.distance_limits;
-            if desc.kind == JointKind::Distance {
-                apply(world.scene.set_distance_limits(handle, jc::DistanceLimits { min, max }));
-            }
-            let [force, torque] = desc.break_limits;
-            if force.or(torque).is_some() {
-                apply(world.scene.set_joint_break_limits(handle, jc::JointBreakLimits { force, torque }));
+                        .set_joint_locked_axes(handle, jc::JointAxes(locked.0))?;
+                }
+                world.scene.set_joint_settings(
+                    handle,
+                    rt::JointSettings {
+                        enabled: true,
+                        contacts_enabled: desc.contacts_enabled,
+                    },
+                )?;
+                if let Some(cone) = desc.cone_limits {
+                    world.scene.set_cone_limits(handle, convert::cone_limits(cone))?;
+                }
+                if let Some(distance) = desc.distance_limits {
+                    world
+                        .scene
+                        .set_distance_limits(handle, convert::distance_limits(distance))?;
+                }
+                if let Some(breaks) = desc.break_limits {
+                    world
+                        .scene
+                        .set_joint_break_limits(handle, convert::break_limits(breaks))?;
+                }
+                for (axis, limits) in &desc.limits {
+                    world
+                        .scene
+                        .set_joint_limits(handle, convert::axis(*axis), Some(*limits))?;
+                }
+                for motor in &desc.motors {
+                    let axis = convert::axis(motor.axis);
+                    let mut m = world
+                        .scene
+                        .joint_axis_settings(handle, axis)?
+                        .motor
+                        .unwrap_or(jc::JointMotor {
+                            model: jc::MotorModel::Acceleration,
+                            ..Default::default()
+                        });
+                    if let Some(model) = motor.model {
+                        m.model = match model {
+                            MotorModel::Force => jc::MotorModel::Force,
+                            MotorModel::Acceleration => jc::MotorModel::Acceleration,
+                        };
+                    }
+                    if let Some(target) = motor.target {
+                        match target {
+                            MotorTarget::Position {
+                                target,
+                                stiffness,
+                                damping,
+                            } => {
+                                m.mode = sim::JointTargetMode::Position;
+                                m.target_position = target;
+                                m.target_velocity = 0.0;
+                                m.stiffness = stiffness;
+                                m.damping = damping;
+                            }
+                            MotorTarget::Velocity { target, damping } => {
+                                m.mode = sim::JointTargetMode::Velocity;
+                                m.target_velocity = target;
+                                m.stiffness = 0.0;
+                                m.damping = damping;
+                            }
+                        }
+                    }
+                    if let Some(max_force) = motor.max_force {
+                        m.max_force = max_force;
+                    }
+                    world.scene.set_joint_motor_with_wake(handle, axis, m, true)?;
+                }
+                if !desc.loop_closure
+                    && let Some((natural_frequency, damping_ratio)) = desc.softness
+                {
+                    world.scene.set_joint_softness(
+                        handle,
+                        Some(jc::JointSoftness {
+                            natural_frequency,
+                            damping_ratio,
+                        }),
+                    )?;
+                }
+                Ok(())
+            })();
+
+            if let Err(error) = configure {
+                let _ = world.scene.remove_joint(handle);
+                return Err(error.to_string());
             }
             handle
         };
-        if desc.break_limits.iter().any(Option::is_some) {
+        if desc
+            .break_limits
+            .is_some_and(|b| b.force.is_some() || b.torque.is_some())
+        {
             self.breakable.insert(JointId(handle.to_bits()));
         }
         let id = JointId(handle.to_bits());
-        let mut joint = JointAccess {
+        let joint = JointAccess {
             shared: self.shared.clone(),
             handle,
             bodies: (body1, body2),
             wake_on_change: true,
+            last_error: None,
         };
-        for (axis, limits) in desc.limits {
-            joint.set_limits(axis, limits);
-        }
-        for motor in desc.motors {
-            if let Some(model) = motor.model {
-                joint.set_motor_model(motor.axis, model);
-            }
-            if let Some(target) = motor.target {
-                match target {
-                    MotorTarget::Position {
-                        target,
-                        stiffness,
-                        damping,
-                    } => joint.set_motor_position(motor.axis, target, stiffness, damping),
-                    MotorTarget::Velocity { target, damping } => {
-                        joint.set_motor_velocity(motor.axis, target, damping)
-                    }
-                }
-            }
-            if let Some(max_force) = motor.max_force {
-                joint.set_motor_max_force(motor.axis, max_force);
-            }
-        }
-        if let Some((frequency, ratio)) = desc.softness {
-            joint.set_softness(frequency, ratio);
-        }
         self.joints.insert(id, joint);
-        id
+        Ok(id)
     }
     fn remove_joint(&mut self, id: JointId) {
         if let Some(joint) = self.joints.get(&id) {
@@ -642,13 +839,13 @@ impl PhysicsBackend for MollaBackend {
             joint as &mut dyn JointMut
         })
     }
-    fn joint_bodies(&self, id: JointId) -> Option<(BodyId, BodyId)> {
+    fn joint_bodies(&self, id: JointId) -> Option<(Option<BodyId>, BodyId)> {
         self.joints.get(&id).map(|j| j.bodies)
     }
     fn joints_between(&self, a: BodyId, b: BodyId) -> Vec<JointId> {
         self.joints
             .iter()
-            .filter(|(_, j)| j.bodies == (a, b) || j.bodies == (b, a))
+            .filter(|(_, j)| j.bodies == (Some(a), b) || j.bodies == (Some(b), a))
             .map(|(&id, _)| id)
             .collect()
     }

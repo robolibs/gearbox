@@ -4,7 +4,10 @@
 //! authored axis rides in `JointKind`, so motors and limits always address
 //! `AngX` / `LinX` whatever the USD axis token was.
 
-use super::backend::{BodyDesc, BodyId, JointAxes, JointAxis, JointDesc, JointKind, MotorDesc, MotorModel, MotorTarget, Pose};
+use super::backend::{
+    BodyDesc, BodyId, BreakLimits, ConeLimits, DistanceLimits, JointAxes, JointAxis, JointDesc, JointKind, MotorDesc,
+    MotorModel, MotorTarget, Pose,
+};
 use super::convert::{quat_to_d, vec3_to_d};
 use super::markers::{
     EndpointMark, JointEndpoints, JointNotBuilt, ModelMember, UsdDof, UsdDriveType, UsdJointDrive, UsdJointKind, UsdPhysicsJoint,
@@ -132,9 +135,13 @@ pub fn convert_joints(
             body
         };
         let (body0, frame0, body1, frame1) = match (side0, side1) {
-            (Side::Body(b0, o0), Side::Body(b1, o1)) => (b0, o0 * local0, b1, o1 * local1),
-            (Side::World(w), Side::Body(b1, o1)) => (anchor(&mut world, w * local0), Pose::IDENTITY, b1, o1 * local1),
-            (Side::Body(b0, o0), Side::World(w)) => (b0, o0 * local0, anchor(&mut world, w * local1), Pose::IDENTITY),
+            (Side::Body(b0, o0), Side::Body(b1, o1)) => (Some(b0), o0 * local0, b1, o1 * local1),
+            (Side::World(w), Side::Body(b1, o1)) => {
+                let mut pose = w * local0;
+                pose.translation.x += region.x;
+                (None, pose, b1, o1 * local1)
+            }
+            (Side::Body(b0, o0), Side::World(w)) => (Some(b0), o0 * local0, anchor(&mut world, w * local1), Pose::IDENTITY),
             _ => {
                 let reason = "neither endpoint is a body".to_string();
                 error!("gearbox-physics: joint {path} not built: {reason}");
@@ -159,7 +166,14 @@ pub fn convert_joints(
             desc.frame2 = frame1;
             desc.loop_closure = joint.exclude_from_articulation;
             desc.softness = joint.softness;
-            let id = world.insert_joint(body0, body1, desc);
+            let id = match world.insert_joint(body0, body1, desc) {
+                Ok(id) => id,
+                Err(reason) => {
+                    error!("gearbox-physics: joint {path} rejected by backend: {reason}");
+                    commands.entity(joint_entity).insert(JointNotBuilt { reason });
+                    continue;
+                }
+            };
             world.entity_to_joint.insert(joint_entity, id);
             world.joint_entities.insert(id, joint_entity);
             if let Some(drive) = authored_drive(joint) {
@@ -217,22 +231,31 @@ fn joint_desc(j: &UsdPhysicsJoint) -> Option<JointDesc> {
         UsdJointKind::Spherical => {
             let mut desc = JointDesc::new(JointKind::Spherical { axis }, frame1, frame2);
             if let Some((angle0, angle1)) = j.cone_limit {
-                desc.cone_limits = [angle0, angle1].map(|a| (a >= 0.0).then(|| (a as f64).min(std::f64::consts::PI)));
+                let [a0, a1] = [angle0, angle1].map(|a| (a >= 0.0).then(|| (a as f64).min(std::f64::consts::PI)));
+                if a0.or(a1).is_some() {
+                    desc.cone_limits = Some(ConeLimits { angle0: a0, angle1: a1 });
+                }
             }
             desc
         }
         UsdJointKind::Distance => {
             let mut desc = JointDesc::new(JointKind::Distance, frame1, frame2);
             if let Some((min, max)) = j.distance_limit {
-                desc.distance_limits = [min, max].map(|d| (d >= 0.0).then_some(d as f64));
+                let [min, max] = [min, max].map(|d| (d >= 0.0).then_some(d as f64));
+                if min.or(max).is_some() {
+                    desc.distance_limits = Some(DistanceLimits { min, max });
+                }
             }
             desc
         }
         UsdJointKind::Generic => generic_desc(j, frame1, frame2),
     };
     desc.contacts_enabled = j.collision_enabled;
-    desc.break_limits = [j.break_force, j.break_torque]
+    let [force, torque] = [j.break_force, j.break_torque]
         .map(|limit| limit.filter(|v| *v >= 0.0 && *v < f32::MAX).map(f64::from));
+    if force.or(torque).is_some() {
+        desc.break_limits = Some(BreakLimits { force, torque });
+    }
     Some(desc)
 }
 
@@ -430,13 +453,13 @@ mod tests {
         let ball = UsdPhysicsJoint { kind: UsdJointKind::Spherical, axis: Vec3::Y, cone_limit: Some((0.25, -1.0)), ..Default::default() };
         let ball = joint_desc(&ball).unwrap();
         assert_eq!(ball.kind, JointKind::Spherical { axis: DVec3::Y });
-        assert_eq!(ball.cone_limits, [Some(0.25), None]);
+        assert_eq!(ball.cone_limits, Some(ConeLimits { angle0: Some(0.25), angle1: None }));
 
         let rope = UsdPhysicsJoint { kind: UsdJointKind::Distance, distance_limit: Some((-1.0, 2.0)), ..Default::default() };
-        assert_eq!(joint_desc(&rope).unwrap().distance_limits, [None, Some(2.0)]);
+        assert_eq!(joint_desc(&rope).unwrap().distance_limits, Some(DistanceLimits { min: None, max: Some(2.0) }));
 
         let pin = UsdPhysicsJoint { kind: UsdJointKind::Fixed, break_force: Some(100.0), break_torque: Some(f32::MAX), ..Default::default() };
-        assert_eq!(joint_desc(&pin).unwrap().break_limits, [Some(100.0), None]);
+        assert_eq!(joint_desc(&pin).unwrap().break_limits, Some(BreakLimits { force: Some(100.0), torque: None }));
     }
 
     fn body_entity(app: &mut App, at: Vec3) -> Entity {
@@ -504,8 +527,13 @@ mod tests {
             let p = body.position().translation;
             assert!(p.y < -0.5, "the bob swung down about the hinge: {p:?}");
             assert!((p.length() - 1.0).abs() < 0.02, "the bob stays 1 m from the world hinge: {p:?}");
-            let (_, anchor) = world.anchor_bodies[&joint_entity];
-            assert!(world.body(anchor).unwrap().is_fixed());
+            if world_first {
+                assert_eq!(world.joint_bodies(world.entity_to_joint[&joint_entity]), Some((None, handle)));
+                assert!(!world.anchor_bodies.contains_key(&joint_entity));
+            } else {
+                let (_, anchor) = world.anchor_bodies[&joint_entity];
+                assert!(world.body(anchor).unwrap().is_fixed());
+            }
             assert_eq!(world.joint_entities[&world.entity_to_joint[&joint_entity]], joint_entity);
         }
     }
@@ -572,7 +600,7 @@ mod tests {
         let mut bob = BodyDesc::dynamic().pose(Pose::from_translation(start));
         bob.additional_mass = Some(MassProps { mass: 1.0, local_com: DVec3::ZERO, inertia: Inertia::Principal(DVec3::splat(0.01)) });
         let bob = world.insert_body(bob);
-        world.insert_joint(anchor, bob, desc);
+        world.insert_joint(Some(anchor), bob, desc).unwrap();
         (world, anchor, bob)
     }
 
@@ -580,7 +608,7 @@ mod tests {
     #[test]
     fn a_distance_joint_holds_its_maximum() {
         let mut desc = JointDesc::new(JointKind::Distance, Pose::IDENTITY, Pose::IDENTITY);
-        desc.distance_limits = [None, Some(1.0)];
+        desc.distance_limits = Some(DistanceLimits { min: None, max: Some(1.0) });
         let (mut world, _, bob) = pendulum(desc, DVec3::new(0.5, 0.0, 0.0));
         for _ in 0..480 {
             world.step();
@@ -594,7 +622,7 @@ mod tests {
     #[test]
     fn a_spherical_cone_limit_stops_the_swing() {
         let mut desc = JointDesc::new(JointKind::Spherical { axis: DVec3::NEG_Y }, Pose::IDENTITY, Pose::from_translation(DVec3::Y));
-        desc.cone_limits = [Some(0.5), Some(0.5)];
+        desc.cone_limits = Some(ConeLimits { angle0: Some(0.5), angle1: Some(0.5) });
         let (mut world, _, bob) = pendulum(desc, DVec3::new(0.0, -1.0, 0.0));
         world.body_mut(bob).unwrap().set_linvel(DVec3::new(6.0, 0.0, 0.0), true);
         let mut widest = 0.0f64;
@@ -610,7 +638,7 @@ mod tests {
     #[test]
     fn a_break_force_releases_an_overloaded_joint() {
         let mut desc = JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::from_translation(DVec3::Y));
-        desc.break_limits = [Some(2.0), None];
+        desc.break_limits = Some(BreakLimits { force: Some(2.0), torque: None });
         let (mut world, _, bob) = pendulum(desc, DVec3::new(0.0, -1.0, 0.0));
         for _ in 0..240 {
             world.step();
@@ -631,7 +659,7 @@ mod tests {
             inertia: Inertia::Principal(DVec3::splat(0.01)),
         });
         let arm = world.insert_body(arm);
-        world.insert_joint(anchor, arm, joint_desc(&d6_hinge()).unwrap());
+        world.insert_joint(Some(anchor), arm, joint_desc(&d6_hinge()).unwrap()).unwrap();
         for _ in 0..480 {
             world.step();
         }

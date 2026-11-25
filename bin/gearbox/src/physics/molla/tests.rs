@@ -58,17 +58,17 @@ fn authored_sleep_and_explicit_wake_advance_the_real_backend() {
     assert!(backend.body(body).unwrap().is_sleeping());
     near(backend.body(body).unwrap().linvel(), DVec3::ZERO);
     let pose = backend.body(body).unwrap().position();
-    for _ in 0..20 { backend.step(&|_, _| false); }
+    for _ in 0..20 { backend.step(&|_, _| false).unwrap(); }
     assert_eq!(backend.body(body).unwrap().position(), pose);
     backend.body_mut(body).unwrap().wake_up(true);
     assert!(!backend.body(body).unwrap().is_sleeping());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(body).unwrap().linvel().y < 0.0);
     backend.body_mut(body).unwrap().sleep();
     assert!(backend.body(body).unwrap().is_sleeping());
     backend.body_mut(body).unwrap().add_force(DVec3::X, true);
     assert!(!backend.body(body).unwrap().is_sleeping());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(body).unwrap().linvel().x > 0.0);
 }
 
@@ -83,13 +83,13 @@ fn check_wake_strength(backend: &mut dyn PhysicsBackend, explicit: bool) {
     let weak = backend.insert_body(dynamic());
     let strong = backend.insert_body(dynamic());
     let untouched = backend.insert_body(dynamic());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     if explicit {
         for body in [weak, strong, untouched] {
             backend.body_mut(body).unwrap().sleep();
         }
     } else {
-        for _ in 0..480 { backend.step(&|_, _| false); }
+        for _ in 0..480 { backend.step(&|_, _| false).unwrap(); }
     }
     for body in [weak, strong, untouched] {
         assert!(backend.body(body).unwrap().is_sleeping());
@@ -98,7 +98,7 @@ fn check_wake_strength(backend: &mut dyn PhysicsBackend, explicit: bool) {
     backend.body_mut(strong).unwrap().wake_up(true);
     assert!(!backend.body(weak).unwrap().is_sleeping());
     assert!(!backend.body(strong).unwrap().is_sleeping());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(weak).unwrap().is_sleeping(), "{} weak", backend.name());
     assert!(!backend.body(strong).unwrap().is_sleeping(), "{} strong", backend.name());
     assert!(backend.body(untouched).unwrap().is_sleeping(), "{} unrelated", backend.name());
@@ -109,20 +109,28 @@ fn backend_sleep_and_motor_wake_cover_the_whole_tree() {
     let mut backend = MollaBackend::default();
     let a = backend.insert_body(dynamic());
     let b = backend.insert_body(dynamic());
-    let joint = backend.insert_joint(a, b, JointDesc::new(
-        JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY,
-    ));
+    let joint = backend
+        .insert_joint(
+            Some(a),
+            b,
+            JointDesc::new(
+                JointKind::Revolute { axis: DVec3::Z },
+                Pose::IDENTITY,
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
     backend.body_mut(b).unwrap().sleep();
     assert!(backend.body(a).unwrap().is_sleeping());
     assert!(backend.body(b).unwrap().is_sleeping());
     backend.joint_mut(joint, false).unwrap().set_motor_velocity(JointAxis::AngX, 2.0, 5.0);
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(a).unwrap().is_sleeping());
     assert!(backend.body(b).unwrap().is_sleeping());
     backend.joint_mut(joint, true).unwrap().set_motor_velocity(JointAxis::AngX, 1.0, 5.0);
     assert!(!backend.body(a).unwrap().is_sleeping());
     assert!(!backend.body(b).unwrap().is_sleeping());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(b).unwrap().angvel().length() > 0.0);
 }
 
@@ -137,10 +145,11 @@ fn authored_loop_closure_keeps_tree_and_joint_access() {
         Pose::IDENTITY,
         Pose::IDENTITY,
     );
-    let tree = backend.insert_joint(a, b, hinge.clone());
+    let tree = backend.insert_joint(Some(a), b, hinge.clone()).unwrap();
     let mut desc = hinge;
     desc.loop_closure = true;
-    let closure = backend.insert_joint(a, b, desc);
+    desc.softness = Some((30.0, 1.0));
+    let closure = backend.insert_joint(Some(a), b, desc).unwrap();
     assert_ne!(tree, closure);
     assert_eq!(backend.joints_between(a, b).len(), 2);
     assert!(!backend.joint(closure).unwrap().contacts_enabled());
@@ -149,7 +158,7 @@ fn authored_loop_closure_keeps_tree_and_joint_access() {
         .unwrap()
         .set_motor_velocity(JointAxis::AngX, 0.2, 5.0);
     for _ in 0..30 {
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
     }
     assert!(backend.body(b).unwrap().angvel().z > 0.01);
     backend.remove_joint(closure);
@@ -209,13 +218,13 @@ fn joints_run_reduced_motors_with_caps() {
         Pose::IDENTITY,
         Pose::IDENTITY,
     );
-    let joint = backend.insert_joint(fixed, moving, desc);
+    let joint = backend.insert_joint(Some(fixed), moving, desc).unwrap();
     let motor = backend.joint_mut(joint, true).unwrap();
     motor.set_motor_model(JointAxis::AngX, MotorModel::Force);
     motor.set_motor_velocity(JointAxis::AngX, 5.0, 4.0);
     motor.set_motor_max_force(JointAxis::AngX, 2.0);
     for _ in 0..120 {
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
     }
     assert!(backend.joint_is_reduced(joint));
     near(backend.body(moving).unwrap().angvel(), DVec3::Z);
@@ -304,9 +313,9 @@ fn contacts_expose_impulses_material_and_per_step_pair_filter() {
         .friction(0.9);
     desc.friction_combine = Some(CombineRule::Min);
     let ball = backend.insert_collider(desc).unwrap();
-    backend.step(&|a, b| (a == ground && b == moving) || (a == moving && b == ground));
+    backend.step(&|a, b| (a == ground && b == moving) || (a == moving && b == ground)).unwrap();
     assert!(backend.contacts().is_empty());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let contacts = backend.contacts_with(ball);
     assert!(!contacts.is_empty());
     assert!(
@@ -334,13 +343,13 @@ fn contacts_are_read_once_a_step_and_follow_teleports() {
         .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.5 }).parent(ball).density(0.0))
         .unwrap();
     for _ in 0..60 {
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
     }
     let first = backend.manifolds();
     assert!(!first.is_empty());
     assert!(Arc::ptr_eq(&first, &backend.manifolds()));
     assert_eq!(backend.contacts_with(shape).len(), first.len());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let second = backend.manifolds();
     assert!(!Arc::ptr_eq(&first, &second) && !second.is_empty());
     backend.body_mut(ball).unwrap().set_translation(DVec3::Y * 9.0, true);
@@ -354,15 +363,17 @@ fn nonroot_fixed_transitions_and_removals_preserve_stable_ids() {
     backend.set_gravity(DVec3::ZERO);
     let a = backend.insert_body(dynamic());
     let b = backend.insert_body(dynamic());
-    let joint = backend.insert_joint(
-        a,
-        b,
-        JointDesc::new(
-            JointKind::Revolute { axis: DVec3::Z },
-            Pose::IDENTITY,
-            Pose::IDENTITY,
-        ),
-    );
+    let joint = backend
+        .insert_joint(
+            Some(a),
+            b,
+            JointDesc::new(
+                JointKind::Revolute { axis: DVec3::Z },
+                Pose::IDENTITY,
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
     let collider = backend
         .insert_collider(
             ColliderDesc::new(Shape::Ball { radius: 0.2 })
@@ -375,9 +386,9 @@ fn nonroot_fixed_transitions_and_removals_preserve_stable_ids() {
         .body_mut(a)
         .unwrap()
         .apply_torque_impulse(DVec3::Z * 2.0, true);
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.body(a).unwrap().rotation().z > 0.0);
-    assert_eq!(backend.joint_bodies(joint), Some((a, b)));
+    assert_eq!(backend.joint_bodies(joint), Some((Some(a), b)));
     backend.remove_body(a);
     assert!(backend.body(a).is_none());
     assert!(backend.collider(collider).is_none());
@@ -398,7 +409,7 @@ fn generalized_corruption_is_quarantined_before_step() {
         .joint_qd
         .host_mut()
         .unwrap()[0] = f64::NAN;
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(!backend.body(body).unwrap().is_enabled());
     assert!(backend.body(body).unwrap().linvel().is_finite());
     assert_eq!(backend.quarantined_bodies(), vec![body]);
@@ -436,7 +447,7 @@ fn softness_and_frame_edits_produce_compliant_motion() {
         Pose::from_translation(-DVec3::X * 0.1),
     );
     desc.softness = Some((8.0, 1.0));
-    let j = backend.insert_joint(fixed, moving, desc);
+    let j = backend.insert_joint(Some(fixed), moving, desc).unwrap();
     backend
         .joint_mut(j, true)
         .unwrap()
@@ -445,12 +456,12 @@ fn softness_and_frame_edits_produce_compliant_motion() {
         backend.body(moving).unwrap().position().translation,
         DVec3::X * 0.1,
     );
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let body = backend.body(moving).unwrap();
     assert!(body.position().translation.x > 0.05 && body.position().translation.x < 0.1);
     assert!(body.linvel().x < 0.0);
     for _ in 0..120 {
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
     }
     near(
         backend.body(moving).unwrap().position().translation,
@@ -474,7 +485,7 @@ fn physics_world_hitch_capture_uses_live_softness() {
         Pose::from_translation(-DVec3::X * 0.1),
     );
     desc.softness = Some((8.0, 1.0));
-    let j = world.insert_joint(fixed, moving, desc);
+    let j = world.insert_joint(Some(fixed), moving, desc).unwrap();
     world.capture_hitch(j, Pose::IDENTITY, crate::physics::HitchHold::Rigid);
     for _ in 0..240 {
         let before = world.body(moving).unwrap().position().translation;
@@ -497,20 +508,24 @@ fn wheel_rig(axis: DVec3) -> (MollaBackend, BodyId, BodyId, JointId, ColliderId)
     let fixed = backend.insert_body(BodyDesc::fixed());
     let chassis = backend.insert_body(dynamic().pose(Pose::from_translation(DVec3::Y * 0.49)));
     let wheel = backend.insert_body(dynamic().pose(Pose::from_translation(DVec3::Y * 0.49)));
-    backend.insert_joint(
-        fixed,
-        chassis,
-        JointDesc::new(
-            JointKind::Prismatic { axis: DVec3::X },
-            Pose::from_translation(DVec3::Y * 0.49),
-            Pose::IDENTITY,
-        ),
-    );
-    let joint = backend.insert_joint(
-        chassis,
-        wheel,
-        JointDesc::new(JointKind::Revolute { axis }, Pose::IDENTITY, Pose::IDENTITY),
-    );
+    backend
+        .insert_joint(
+            Some(fixed),
+            chassis,
+            JointDesc::new(
+                JointKind::Prismatic { axis: DVec3::X },
+                Pose::from_translation(DVec3::Y * 0.49),
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
+    let joint = backend
+        .insert_joint(
+            Some(chassis),
+            wheel,
+            JointDesc::new(JointKind::Revolute { axis }, Pose::IDENTITY, Pose::IDENTITY),
+        )
+        .unwrap();
     backend
         .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.5 }).parent(wheel))
         .unwrap();
@@ -545,10 +560,10 @@ fn sleeping_wheel_retains_pressure_visuals_and_static_support() {
         body: wheel, joint, local_hub: DVec3::ZERO, forward: DVec3::X,
         radius: 0.5, supported_mass: 100.0, tyre: Some(PressureTyreDesc::reference(0.3)),
     }).unwrap();
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let before = backend.wheel_output(wheel).unwrap();
     backend.body_mut(chassis).unwrap().sleep();
-    for _ in 0..20 { backend.step(&|_, _| false); }
+    for _ in 0..20 { backend.step(&|_, _| false).unwrap(); }
     assert!(backend.body(chassis).unwrap().is_sleeping());
     let after = backend.wheel_output(wheel).unwrap();
     assert!(after.in_contact && after.normal_force > 0.0 && after.grip_force > 0.0);
@@ -556,7 +571,7 @@ fn sleeping_wheel_retains_pressure_visuals_and_static_support() {
     assert_eq!(after.pressure.unwrap().patch_area, before.pressure.unwrap().patch_area);
     backend.set_wheel_pressures(&[(wheel, 220_000.0)]).unwrap();
     assert!(!backend.body(chassis).unwrap().is_sleeping());
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.wheel_output(wheel).unwrap().pressure.unwrap().pressure_pa > 180_000.0);
 }
 
@@ -575,7 +590,7 @@ fn tyre_readout_replaces_ground_manifolds_and_respects_material_cells() {
             }),
         )
         .unwrap();
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let output = backend.wheel_output(wheel).unwrap();
     assert!(output.in_contact);
     near(output.normal, DVec3::Y);
@@ -590,14 +605,14 @@ fn tyre_readout_replaces_ground_manifolds_and_respects_material_cells() {
         output.normal_force
     );
     backend.collider_mut(ground).unwrap().set_enabled(false);
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(!backend.wheel_output(wheel).unwrap().in_contact);
 }
 
 #[test]
 fn unchanged_material_sync_preserves_tyre_readout_and_scene() {
     let (mut backend, _, wheel, _, ground) = wheel_rig(-DVec3::Z);
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     let output = backend.wheel_output(wheel).unwrap();
     assert!(output.in_contact && output.normal_force > 0.0);
     let stamp = backend.shared.world().scene.stamp();
@@ -605,7 +620,7 @@ fn unchanged_material_sync_preserves_tyre_readout_and_scene() {
     let restitution = backend.collider(ground).unwrap().restitution();
     for _ in 0..3 {
         let collider = backend.collider_mut(ground).unwrap();
-        collider.set_friction(friction);
+        collider.set_friction(friction).unwrap();
         collider.set_restitution(restitution);
         collider.set_friction_combine_rule(CombineRule::Average);
         assert_eq!(backend.shared.world().scene.stamp(), stamp);
@@ -617,10 +632,11 @@ fn unchanged_material_sync_preserves_tyre_readout_and_scene() {
     backend
         .collider_mut(ground)
         .unwrap()
-        .set_friction(friction * 0.5);
+        .set_friction(friction * 0.5)
+        .unwrap();
     assert_ne!(backend.shared.world().scene.stamp(), stamp);
     assert!(!backend.wheel_output(wheel).unwrap().in_contact);
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.wheel_output(wheel).unwrap().in_contact);
 }
 
@@ -635,7 +651,7 @@ fn opposite_authored_axles_use_opposite_motor_signs_for_forward_motion() {
         motor.set_motor_velocity(JointAxis::AngX, 2.0 * sign, 2.0);
         motor.set_motor_max_force(JointAxis::AngX, 10.0);
         for _ in 0..120 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         assert!(backend.body(chassis).unwrap().translation().x > 0.01);
         assert!(backend.wheel_output(wheel).unwrap().normal_force > 0.0);
@@ -659,7 +675,7 @@ fn failed_wheel_registration_preserves_active_tyre_and_removal_clears_it() {
             })
             .is_err()
     );
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     assert!(backend.wheel_output(wheel).unwrap().in_contact);
     backend.remove_joint(joint);
     assert!(backend.wheel_output(wheel).is_none());
@@ -696,7 +712,7 @@ fn pressure_backend_preserves_targets_and_reports_brush_grip() {
     );
     backend.set_wheel_pressures(&[(wheel, 220_000.0)]).unwrap();
     let before = backend.body(wheel).unwrap().translation();
-    backend.step(&|_, _| false);
+    backend.step(&|_, _| false).unwrap();
     near(backend.body(wheel).unwrap().translation(), before);
     let output = backend.wheel_output(wheel).unwrap();
     let tyre = output.pressure.unwrap();
@@ -780,13 +796,28 @@ fn inflation_lifts_supported_body_and_keeps_final_envelope_on_ground() {
     chassis_desc.additional_mass.as_mut().unwrap().mass = 100.0;
     let chassis = backend.insert_body(chassis_desc);
     let wheel = backend.insert_body(dynamic().pose(Pose::from_translation(DVec3::Y * 0.48)));
-    backend.insert_joint(anchor, chassis, JointDesc::new(
-        JointKind::Prismatic { axis: DVec3::Y },
-        Pose::from_translation(DVec3::Y * 0.48), Pose::IDENTITY,
-    ));
-    let joint = backend.insert_joint(chassis, wheel, JointDesc::new(
-        JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY,
-    ));
+    backend
+        .insert_joint(
+            Some(anchor),
+            chassis,
+            JointDesc::new(
+                JointKind::Prismatic { axis: DVec3::Y },
+                Pose::from_translation(DVec3::Y * 0.48),
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
+    let joint = backend
+        .insert_joint(
+            Some(chassis),
+            wheel,
+            JointDesc::new(
+                JointKind::Revolute { axis: DVec3::Z },
+                Pose::IDENTITY,
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
     let mut tyre = PressureTyreDesc::reference(0.3);
     tyre.pressure_pa = 50_000.0;
     backend.configure_wheel(WheelForceDesc {
@@ -794,13 +825,13 @@ fn inflation_lifts_supported_body_and_keeps_final_envelope_on_ground() {
         radius: 0.5, supported_mass: 101.0, tyre: Some(tyre),
     }).unwrap();
     let steps = (8.0 / backend.settings().dt).ceil() as usize;
-    for _ in 0..steps { backend.step(&|_, _| false); }
+    for _ in 0..steps { backend.step(&|_, _| false).unwrap(); }
     let low = backend.body(chassis).unwrap().translation().y;
     backend.set_wheel_pressures(&[(wheel, 400_000.0)]).unwrap();
     assert_eq!(backend.body(chassis).unwrap().translation().y, low);
     let mut previous = low;
     for _ in 0..steps {
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
         let output = backend.wheel_output(wheel).unwrap();
         let pressure = output.pressure.unwrap();
         assert!(output.in_contact);
@@ -813,7 +844,7 @@ fn inflation_lifts_supported_body_and_keeps_final_envelope_on_ground() {
     let high = backend.body(chassis).unwrap().translation().y;
     assert!(high > low + 0.005, "low={low} high={high}");
     backend.set_wheel_pressures(&[(wheel, 50_000.0)]).unwrap();
-    for _ in 0..steps { backend.step(&|_, _| false); }
+    for _ in 0..steps { backend.step(&|_, _| false).unwrap(); }
     assert!((backend.body(chassis).unwrap().translation().y - low).abs() < 1e-5);
     assert!(backend.quarantined_bodies().is_empty());
 }
@@ -832,7 +863,7 @@ fn a_disabled_collider_does_not_collide() {
         collider.enabled = enabled;
         backend.insert_collider(collider).unwrap();
         for _ in 0..120 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         backend.body(ball).unwrap().position().translation.y
     };
@@ -860,11 +891,13 @@ fn a_cone_limit_holds_a_ball_joint_inside_its_cone() {
         let mut backend = MollaBackend::default();
         let (anchor, bob) = bob(&mut backend, 1.0, DVec3::Z * 2.0);
         let mut desc = JointDesc::new(JointKind::Spherical { axis: DVec3::Y }, Pose::IDENTITY, Pose::from_translation(DVec3::Y));
-        desc.cone_limits = [cone, cone];
-        backend.insert_joint(anchor, bob, desc);
+        if cone.is_some() {
+            desc.cone_limits = Some(ConeLimits { angle0: cone, angle1: cone });
+        }
+        backend.insert_joint(Some(anchor), bob, desc).unwrap();
         let mut widest = 0.0_f64;
         for _ in 0..240 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
             widest = widest.max(backend.body(bob).unwrap().position().rotation.angle_between(DQuat::IDENTITY));
         }
         widest
@@ -880,10 +913,12 @@ fn a_distance_joint_catches_a_falling_body_at_its_max() {
         let mut backend = MollaBackend::default();
         let (anchor, bob) = bob(&mut backend, 0.5, DVec3::ZERO);
         let mut desc = JointDesc::new(JointKind::Distance, Pose::IDENTITY, Pose::IDENTITY);
-        desc.distance_limits = [None, max];
-        backend.insert_joint(anchor, bob, desc);
+        if max.is_some() {
+            desc.distance_limits = Some(DistanceLimits { min: None, max });
+        }
+        backend.insert_joint(Some(anchor), bob, desc).unwrap();
         for _ in 0..240 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         -backend.body(bob).unwrap().position().translation.y
     };
@@ -899,13 +934,225 @@ fn a_joint_breaks_past_its_break_force() {
         let mut backend = MollaBackend::default();
         let (anchor, bob) = bob(&mut backend, 1.0, DVec3::ZERO);
         let mut desc = JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::from_translation(DVec3::Y));
-        desc.break_limits = [Some(force), None];
-        backend.insert_joint(anchor, bob, desc);
+        desc.break_limits = Some(BreakLimits { force: Some(force), torque: None });
+        backend.insert_joint(Some(anchor), bob, desc).unwrap();
         for _ in 0..120 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         -1.0 - backend.body(bob).unwrap().position().translation.y
     };
     assert!(drop(5.0) > 1.0, "{}", drop(5.0));
     assert!(drop(50.0).abs() < 0.01, "{}", drop(50.0));
+}
+
+#[test]
+fn handoff_world_anchor_readouts_break_repair_friction_pairs_and_rollback() {
+    let mut backend = MollaBackend::new_cpu().unwrap();
+    assert!(!backend.is_gpu());
+
+    // 1. Optional world parent (`parent: None`) keeps child dynamic and swings.
+    let mut bob_desc = BodyDesc::dynamic().pose(Pose::from_translation(-DVec3::Y));
+    bob_desc.angvel = DVec3::Z * 1.0;
+    bob_desc.additional_mass = Some(MassProps {
+        mass: 1.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(0.05)),
+    });
+    let bob_id = backend.insert_body(bob_desc);
+    let mut hinge = JointDesc::new(
+        JointKind::Revolute { axis: DVec3::Z },
+        Pose::IDENTITY,
+        Pose::from_translation(DVec3::Y),
+    );
+    hinge.break_limits = Some(BreakLimits { force: Some(1000.0), torque: None });
+    let joint = backend.insert_joint(None, bob_id, hinge).unwrap();
+    assert_eq!(backend.joint_bodies(joint), Some((None, bob_id)));
+    assert_eq!(backend.joint(joint).unwrap().is_broken(), Ok(false));
+
+    // 2. Reaction readout is None while disabled, then populated after enabling + stepping.
+    backend.step(&|_, _| false).unwrap();
+    assert!(backend.body(bob_id).unwrap().position().translation.x.abs() > 1e-4, "world hinge keeps DOF free");
+    assert!(backend.joint_reaction(joint).is_none());
+    assert!(backend.joint_reaction_samples().is_none());
+    backend.set_reaction_readout(true).unwrap();
+    backend.step(&|_, _| false).unwrap();
+    let reaction = backend.joint_reaction(joint).expect("joint reaction after step");
+    assert!(reaction.peak_force > 5.0, "hanging 1 kg bob exerts ~9.8 N: {}", reaction.peak_force);
+    assert!(reaction.sample_dt > 0.0);
+    let samples = backend.joint_reaction_samples().expect("reaction samples");
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|s| s.joint == joint));
+
+    // 3. Lower break force -> triggers single break event; draining does not repair; explicit repair restores.
+    backend
+        .joint_mut(joint, true)
+        .unwrap()
+        .set_break_limits(BreakLimits { force: Some(1.0), torque: None })
+        .unwrap();
+    assert_eq!(
+        backend.joint(joint).unwrap().break_limits().unwrap(),
+        BreakLimits { force: Some(1.0), torque: None }
+    );
+    backend.step(&|_, _| false).unwrap();
+    assert_eq!(backend.joint(joint).unwrap().is_broken(), Ok(true));
+    let events = backend.joint_break_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].joint, joint);
+    assert_eq!(events[0].parent, None);
+    assert_eq!(events[0].child, bob_id);
+    assert_eq!(events[0].trigger, JointBreakTrigger::Force);
+    assert_eq!(backend.drain_joint_break_events().len(), 1);
+    assert!(backend.joint_break_events().is_empty());
+    assert_eq!(backend.joint(joint).unwrap().is_broken(), Ok(true));
+    backend.joint_mut(joint, true).unwrap().repair().unwrap();
+    assert_eq!(backend.joint(joint).unwrap().is_broken(), Ok(false));
+
+    // 4. Atomic rollback on rejected joint settings (no leaked live joint).
+    let before_joints = backend.joints().len();
+    let mut bad_joint = JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::IDENTITY);
+    bad_joint.cone_limits = Some(ConeLimits { angle0: Some(0.5), angle1: Some(0.5) });
+    assert!(backend.insert_joint(None, bob_id, bad_joint).is_err());
+    assert_eq!(backend.joints().len(), before_joints);
+    assert!(backend.insert_joint(Some(BodyId(999_999)), bob_id, JointDesc::new(JointKind::Fixed, Pose::IDENTITY, Pose::IDENTITY)).is_err());
+    assert_eq!(backend.joints().len(), before_joints);
+
+    // 5. Distance & cone readouts.
+    let d_bob = backend.insert_body(dynamic().pose(Pose::from_translation(-DVec3::Y * 1.2)));
+    let mut dist = JointDesc::new(JointKind::Distance, Pose::IDENTITY, Pose::IDENTITY);
+    dist.distance_limits = Some(DistanceLimits { min: None, max: Some(1.0) });
+    let d_joint = backend.insert_joint(None, d_bob, dist).unwrap();
+    assert_eq!(
+        backend.joint(d_joint).unwrap().distance_limits().unwrap(),
+        DistanceLimits { min: None, max: Some(1.0) }
+    );
+    backend.step(&|_, _| false).unwrap();
+    let d_read = backend.distance_reading(d_joint).expect("distance reading");
+    assert!(d_read.separation > 0.0 && d_read.sample_dt > 0.0);
+
+    let c_bob = backend.insert_body(dynamic().pose(Pose::from_translation(-DVec3::Y)));
+    let mut cone = JointDesc::new(
+        JointKind::Spherical { axis: DVec3::Y },
+        Pose::IDENTITY,
+        Pose::from_translation(DVec3::Y),
+    );
+    cone.cone_limits = Some(ConeLimits { angle0: Some(0.3), angle1: Some(0.3) });
+    let c_joint = backend.insert_joint(None, c_bob, cone).unwrap();
+    assert_eq!(
+        backend.joint(c_joint).unwrap().cone_limits().unwrap(),
+        ConeLimits { angle0: Some(0.3), angle1: Some(0.3) }
+    );
+    backend.step(&|_, _| false).unwrap();
+    let c_read = backend.cone_reading(c_joint).expect("cone reading");
+    assert!(c_read.sample_dt > 0.0);
+
+    // 6. Static/dynamic friction pair contract: legacy set_friction clears explicit pair even on same scalar.
+    let col = backend
+        .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).friction(0.5))
+        .unwrap();
+    assert_eq!(backend.collider(col).unwrap().friction_coefficients(), None);
+    let pair = FrictionCoefficients { mu_static: 0.9, mu_dynamic: 0.5 };
+    backend.collider_mut(col).unwrap().set_friction_coefficients(Some(pair)).unwrap();
+    assert_eq!(backend.collider(col).unwrap().friction_coefficients(), Some(pair));
+    assert!(backend.collider_mut(col).unwrap().set_friction_coefficients(Some(FrictionCoefficients { mu_static: 0.2, mu_dynamic: 0.8 })).is_err());
+    // Writing same scalar 0.5 MUST still clear the explicit pair!
+    backend.collider_mut(col).unwrap().set_friction(0.5).unwrap();
+    assert_eq!(backend.collider(col).unwrap().friction_coefficients(), None);
+    assert_eq!(backend.collider(col).unwrap().friction(), 0.5);
+
+    // 7. Body & collider pair exclusions.
+    let col2 = backend.insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 })).unwrap();
+    backend.set_body_pair_excluded(bob_id, d_bob, true).unwrap();
+    backend.set_collider_pair_excluded(col, col2, true).unwrap();
+}
+
+#[test]
+fn space_devices_thrusters_reaction_wheels_gnc_and_orbital_field_step_through_backend() {
+    let mut backend = MollaBackend::new_cpu().unwrap();
+    backend.set_gravity(DVec3::ZERO);
+
+    let mut sat_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::new(0.0, 10.0, 0.0)));
+    sat_desc.additional_mass = Some(MassProps {
+        mass: 50.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(10.0)),
+    });
+    let sat = backend.insert_body(sat_desc);
+
+    // 1. Reaction wheel spins up and exchanges angular momentum with the spacecraft body.
+    let wheel = backend
+        .insert_reaction_wheel(ReactionWheelDesc {
+            body: sat,
+            axis: DVec3::Z,
+            inertia: 0.5,
+            max_torque: 5.0,
+            max_speed: 200.0,
+            initial_speed: 0.0,
+            gimbal: None,
+        })
+        .unwrap();
+    backend
+        .command_reaction_wheel(wheel, ReactionWheelCommand::Torque(2.0))
+        .unwrap();
+
+    // 2. Thruster pushes along +X.
+    let thruster = backend
+        .insert_thruster(ThrusterDesc::ideal(sat, Pose::IDENTITY, 100.0))
+        .unwrap();
+    backend.set_thruster_throttle(thruster, 0.5).unwrap();
+
+    // 3. Clohessy-Wiltshire orbital field exerts radial tidal force at y = 10 m.
+    backend
+        .set_orbital_field(OrbitalFieldDesc::ClohessyWiltshire {
+            mean_motion: 0.00113,
+            radial_axis: DVec3::Y,
+            along_track_axis: DVec3::X,
+            origin: DVec3::ZERO,
+            gravity_gradient: true,
+        })
+        .unwrap();
+
+    for _ in 0..30 {
+        backend.step(&|_, _| false).unwrap();
+    }
+    let body = backend.body(sat).unwrap();
+    assert!(body.linvel().x > 0.1, "thruster accelerated spacecraft: {:?}", body.linvel());
+    assert!(body.angvel().z < -0.01, "reaction wheel counter-torqued body: {:?}", body.angvel());
+    let t_out = backend.thruster_output(thruster).unwrap();
+    assert!((t_out.thrust - 50.0).abs() < 1e-6);
+    let rw_out = backend.reaction_wheel_output(wheel).unwrap();
+    assert!(rw_out.speed > 0.1 && rw_out.momentum > 0.0);
+    let orb_out = backend.orbital_output(sat).unwrap();
+    assert!(orb_out.force.length() > 0.0);
+
+    // 4. 6-DOF spacecraft GNC RateHold arrests the angular velocity using the reaction wheel.
+    backend.set_thruster_throttle(thruster, 0.0).unwrap();
+    let gnc = backend
+        .insert_spacecraft(SpacecraftDesc {
+            body: sat,
+            frame: Pose::IDENTITY,
+            thrusters: vec![thruster],
+            reaction_wheels: vec![wheel],
+            limits: SpacecraftLimits::default(),
+        })
+        .unwrap();
+    backend
+        .command_spacecraft(
+            gnc,
+            SpacecraftCommand::RateHold {
+                linear_velocity: DVec3::ZERO,
+                angular_velocity: DVec3::ZERO,
+            },
+        )
+        .unwrap();
+    let spin_before = backend.body(sat).unwrap().angvel().z.abs();
+    for _ in 0..120 {
+        backend.step(&|_, _| false).unwrap();
+    }
+    let spin_after = backend.body(sat).unwrap().angvel().z.abs();
+    assert!(spin_after < spin_before * 0.5, "GNC damped spin: {spin_before} -> {spin_after}");
+    assert!(backend.spacecraft_output(gnc).is_some());
+
+    backend.remove_device(gnc);
+    backend.remove_device(wheel);
+    backend.remove_device(thruster);
 }

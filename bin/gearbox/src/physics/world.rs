@@ -176,8 +176,12 @@ impl PhysicsWorld {
         self.commit_actuators();
         self.apply_joint_frictions();
         let (authored, attached) = (&self.filtered_pairs, &self.attachment_filtered_pairs);
-        self.backend
-            .step(&|a, b| authored.contains(&(a, b)) || attached.contains(&(a, b)));
+        if let Err(error) = self.backend
+            .step(&|a, b| authored.contains(&(a, b)) || attached.contains(&(a, b)))
+        {
+            error!("gearbox-physics: step failed: {error}");
+            return;
+        }
         self.observe_drive_motors();
         self.simulated_seconds += self.dt();
         self.ticks += 1;
@@ -273,6 +277,7 @@ impl PhysicsWorld {
     pub fn filter_pair(&mut self, a: BodyId, b: BodyId) {
         self.filtered_pairs.insert((a, b));
         self.filtered_pairs.insert((b, a));
+        let _ = self.backend.set_body_pair_excluded(a, b, true);
     }
 
     /// Remove an entity's body (with its colliders and joints) and forget it.
@@ -391,7 +396,7 @@ impl PhysicsWorld {
                 (HitchHold::Rigid, true) => joint.set_softness(CAPTURE_HZ + (30.0 - CAPTURE_HZ) * s, 1.0),
                 (HitchHold::Soft(hz), _) => joint.set_softness(CAPTURE_HZ + (hz - CAPTURE_HZ) * s, 1.0),
             }
-            for body in [bodies.0, bodies.1] {
+            for body in bodies.0.into_iter().chain(std::iter::once(bodies.1)) {
                 if let Some(body) = backend.body_mut(body) {
                     body.wake_up(true);
                 }
@@ -608,7 +613,7 @@ mod tests {
         };
         let (post, arm) = (body(BodyDesc::fixed(), DVec3::ZERO), body(BodyDesc::dynamic(), DVec3::X));
         let hinge = JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::from_translation(DVec3::NEG_X));
-        let joint = world.backend.insert_joint(post, arm, hinge);
+        let joint = world.backend.insert_joint(Some(post), arm, hinge).unwrap();
         world.add_joint_friction(joint, JointAxis::AngX, friction, None);
         (world, joint)
     }

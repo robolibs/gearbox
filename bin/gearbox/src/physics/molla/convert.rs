@@ -52,6 +52,112 @@ pub(super) fn axis(axis: JointAxis) -> jc::JointAxis {
     }
 }
 
+pub(super) fn friction_coefficients(value: FrictionCoefficients) -> sim::FrictionCoefficients {
+    sim::FrictionCoefficients {
+        mu_static: value.mu_static,
+        mu_dynamic: value.mu_dynamic,
+    }
+}
+
+pub(super) fn friction_coefficients_back(value: sim::FrictionCoefficients) -> FrictionCoefficients {
+    FrictionCoefficients {
+        mu_static: value.mu_static,
+        mu_dynamic: value.mu_dynamic,
+    }
+}
+
+pub(super) fn distance_limits(value: DistanceLimits) -> jc::DistanceLimits {
+    jc::DistanceLimits { min: value.min, max: value.max }
+}
+
+pub(super) fn distance_limits_back(value: jc::DistanceLimits) -> DistanceLimits {
+    DistanceLimits { min: value.min, max: value.max }
+}
+
+pub(super) fn cone_limits(value: ConeLimits) -> jc::SphericalConeLimits {
+    jc::SphericalConeLimits { angle0: value.angle0, angle1: value.angle1 }
+}
+
+pub(super) fn cone_limits_back(value: jc::SphericalConeLimits) -> ConeLimits {
+    ConeLimits { angle0: value.angle0, angle1: value.angle1 }
+}
+
+pub(super) fn break_limits(value: BreakLimits) -> jc::JointBreakLimits {
+    jc::JointBreakLimits { force: value.force, torque: value.torque }
+}
+
+pub(super) fn break_limits_back(value: jc::JointBreakLimits) -> BreakLimits {
+    BreakLimits { force: value.force, torque: value.torque }
+}
+
+pub(super) fn wrench_back(v: SpatialVector) -> SpatialWrench {
+    SpatialWrench { linear: v.linear, angular: v.angular }
+}
+
+pub(super) fn reaction_back(r: &molla_solvers::rigid_world::JointReaction) -> JointReaction {
+    JointReaction {
+        child: wrench_back(r.child),
+        parent: wrench_back(r.parent),
+        sample_dt: r.sample_dt,
+        peak_force: r.peak_force,
+        peak_torque: r.peak_torque,
+    }
+}
+
+pub(super) fn reaction_sample_back(s: &molla_solvers::rigid_world::JointReactionSample) -> JointReactionSample {
+    JointReactionSample {
+        joint: JointId(s.joint.to_bits()),
+        child: wrench_back(s.child),
+        parent: wrench_back(s.parent),
+        anchors: s.anchors,
+        substep: s.substep,
+        time_offset: s.time_offset,
+        sample_dt: s.sample_dt,
+    }
+}
+
+pub(super) fn distance_reading_back(r: &molla_solvers::rigid_world::DistanceReading) -> DistanceReading {
+    use molla_solvers::rigid_world::DistanceBound as Mb;
+    DistanceReading {
+        separation: r.separation,
+        violation: r.violation,
+        active: match r.active {
+            Mb::Inactive => DistanceBound::Inactive,
+            Mb::Minimum => DistanceBound::Minimum,
+            Mb::Maximum => DistanceBound::Maximum,
+            Mb::Equality => DistanceBound::Equality,
+        },
+        force: r.force,
+        sample_dt: r.sample_dt,
+    }
+}
+
+pub(super) fn cone_reading_back(r: &molla_solvers::rigid_world::ConeReading) -> ConeReading {
+    ConeReading {
+        swing: r.swing,
+        violation: r.violation,
+        active: r.active,
+        torque: r.torque,
+        sample_dt: r.sample_dt,
+    }
+}
+
+pub(super) fn break_event_back(e: &molla_solvers::rigid_world::JointBreakEvent) -> JointBreakEvent {
+    JointBreakEvent {
+        frame: e.frame,
+        joint: JointId(e.joint.to_bits()),
+        parent: e.parent.map(|b| BodyId(b.to_bits())),
+        child: BodyId(e.child.to_bits()),
+        trigger: match e.trigger {
+            jc::JointBreakTrigger::Force => JointBreakTrigger::Force,
+            jc::JointBreakTrigger::Torque => JointBreakTrigger::Torque,
+            jc::JointBreakTrigger::Both => JointBreakTrigger::Both,
+        },
+        limits: break_limits_back(e.limits),
+        sample: reaction_sample_back(&e.sample),
+    }
+}
+
 pub(super) fn geometry(shape: Shape) -> molla_core::Result<rt::ColliderGeometry> {
     Ok(match shape {
         Shape::Cuboid { half_extents } => rt::ColliderGeometry::Cuboid { half_extents },

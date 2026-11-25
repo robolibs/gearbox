@@ -8,7 +8,7 @@ fn additional_mass_wake_flag_preserves_unrelated_sleepers() {
         let a = backend.insert_body(dynamic());
         let other = backend.insert_body(dynamic());
         for _ in 0..480 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         assert!(backend.body(a).unwrap().is_sleeping());
         let pose = backend.body(a).unwrap().position();
@@ -23,7 +23,7 @@ fn additional_mass_wake_flag_preserves_unrelated_sleepers() {
         assert_eq!(backend.body(a).unwrap().is_sleeping(), !wake);
         assert!(backend.body(other).unwrap().is_sleeping());
         for _ in 0..5 {
-            backend.step(&|_, _| false);
+            backend.step(&|_, _| false).unwrap();
         }
         assert_eq!(backend.body(a).unwrap().is_sleeping(), !wake);
         assert!(backend.body(other).unwrap().is_sleeping());

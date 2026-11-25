@@ -55,7 +55,7 @@ fn app(rate_hz: f64, physics_hz: f64) -> App {
     let mut arm = BodyDesc::dynamic();
     arm.additional_mass = Some(MassProps { mass: 1.0, local_com: DVec3::ZERO, inertia: Inertia::Principal(DVec3::splat(1.0)) });
     let arm = world.insert_body(arm);
-    let joint = world.insert_joint(post, arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY));
+    let joint = world.insert_joint(Some(post), arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY)).unwrap();
     let owner = OwnerId::new(OwnerClass::Controller, "rig", "ramp");
     world.bind_dof(
         DofSpec {

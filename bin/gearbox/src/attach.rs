@@ -570,7 +570,9 @@ fn insert_hitch_joint(
     coupler_body: BodyId,
     joint: JointDesc,
 ) -> HitchJoint {
-    physics.insert_joint(hitch_body, coupler_body, joint)
+    physics
+        .insert_joint(Some(hitch_body), coupler_body, joint)
+        .expect("valid hitch joint")
 }
 
 /// The body a top-link rod slides on: the parent of a prismatic joint whose
@@ -579,6 +581,7 @@ fn slide_carrier(physics: &PhysicsWorld, rod: BodyId) -> Option<BodyId> {
     let slide = JointAxes::ALL.without(JointAxis::LinX);
     physics.joints().into_iter().find_map(|id| {
         let (parent, child) = physics.joint_bodies(id)?;
+        let parent = parent?;
         (child == rod && physics.joint(id)?.locked_axes() == slide).then_some(parent)
     })
 }
@@ -608,7 +611,7 @@ fn top_link_reaches(physics: &PhysicsWorld, pins: &Pose, drawn: &Frame, ((link, 
     let (Some(pin), Some(mast), Some(hinge)) = (at(link, end), mast, child_of(barrel, JointAxis::AngX)) else {
         return false;
     };
-    let (Some((parent, _)), Some(joint)) = (physics.joint_bodies(hinge), physics.joint(hinge)) else {
+    let (Some((Some(parent), _)), Some(joint)) = (physics.joint_bodies(hinge), physics.joint(hinge)) else {
         return false;
     };
     let Some(parent) = physics.body(parent).map(|b| b.position()) else {
@@ -1841,11 +1844,11 @@ mod tests {
         let mut hinge = JointDesc::new(JointKind::Revolute { axis: DVec3::X }, Pose::IDENTITY, Pose::IDENTITY);
         hinge.limits = vec![(JointAxis::AngX, [-0.5, 0.5])];
         hinge.motors.push(hold(JointAxis::AngX));
-        world.backend.insert_joint(post, barrel, hinge);
+        world.backend.insert_joint(Some(post), barrel, hinge).unwrap();
         let mut slide = JointDesc::new(JointKind::Prismatic { axis: DVec3::Y }, Pose::IDENTITY, Pose::IDENTITY);
         slide.limits = vec![(JointAxis::LinX, [-0.1, 0.1])];
         slide.motors.push(hold(JointAxis::LinX));
-        let slide = world.backend.insert_joint(barrel, rod, slide);
+        let slide = world.backend.insert_joint(Some(barrel), rod, slide).unwrap();
         let (_, top) = join_hitch(
             &mut world,
             "three_point_mounted",
@@ -1863,7 +1866,7 @@ mod tests {
     fn a_sliding_top_link_rod_carries_the_pin() {
         let (mut world, [_, rod, implement], slide, top) = hitched(0.0);
         let top = top.unwrap();
-        assert_eq!(world.joint_bodies(top), Some((rod, implement)));
+        assert_eq!(world.joint_bodies(top), Some((Some(rod), implement)));
         world.joint_mut(slide, true).unwrap().set_motor_position(JointAxis::LinX, 0.1, 1e5, 1e3);
         for _ in 0..480 {
             world.step();

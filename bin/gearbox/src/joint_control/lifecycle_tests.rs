@@ -142,7 +142,7 @@ pub(crate) fn c23() {
     let mut arm = BodyDesc::dynamic();
     arm.additional_mass = Some(MassProps { mass: 1.0, local_com: DVec3::ZERO, inertia: Inertia::Principal(DVec3::splat(1.0)) });
     let arm = world.insert_body(arm);
-    let joint = world.insert_joint(post, arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY));
+    let joint = world.insert_joint(Some(post), arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY)).unwrap();
     world.bind_machine("rig", &model, |_| Some(joint)).unwrap();
     let grant = world.control.arbiter.acquire("client", "rig", &[DofKey { machine: "rig".into(), generation: model.generation, joint: "/rig/shoulder".into(), dof: DofToken::Angular }]).unwrap();
     let key = grant.dofs[0].clone();
@@ -174,7 +174,7 @@ pub(crate) fn c21() {
     let mut arm = BodyDesc::dynamic();
     arm.additional_mass = Some(MassProps { mass: 1.0, local_com: DVec3::ZERO, inertia: Inertia::Principal(DVec3::splat(1.0)) });
     let arm = world.insert_body(arm);
-    let joint = world.insert_joint(post, arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY));
+    let joint = world.insert_joint(Some(post), arm, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY)).unwrap();
     world.bind_machine("rig", &model, |_| Some(joint)).unwrap();
     let mut leases = DirectLeases::default();
     let key = DofKey { machine: "rig".into(), generation: model.generation, joint: "/rig/shoulder".into(), dof: DofToken::Angular };

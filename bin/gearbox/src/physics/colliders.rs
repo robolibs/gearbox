@@ -15,7 +15,7 @@
 //! A `convexHull` mesh whose points are two equal rings centred on one local
 //! axis is built as that exact cylinder (`hull_cylinder`).
 
-use super::backend::{ColliderDesc, ColliderId, CollisionGroups, Pose, Shape};
+use super::backend::{ColliderDesc, ColliderId, CollisionGroups, FrictionCoefficients, Pose, Shape};
 use super::markers::{
     UsdArticulationRoot, UsdCollider, UsdColliderShape, UsdCollisionApprox, UsdPhysicsMaterial,
     UsdRigidBody,
@@ -35,6 +35,7 @@ pub(crate) struct AppliedPhysicsMaterial {
     collider: ColliderId,
     material: Entity,
     friction: f64,
+    friction_pair: Option<FrictionCoefficients>,
     restitution: Option<f64>,
 }
 
@@ -438,13 +439,30 @@ pub fn apply_physics_materials(
             continue;
         };
         let friction_coef = mat.dynamic_friction.or(mat.static_friction).unwrap_or(0.5);
+        let friction_pair = match (mat.static_friction, mat.dynamic_friction) {
+            (Some(s), Some(d)) => Some(FrictionCoefficients {
+                mu_static: f64::from(s),
+                mu_dynamic: f64::from(d),
+            }),
+            _ => None,
+        };
         let authored = AppliedPhysicsMaterial {
-            collider: handle, material: mat_e, friction: f64::from(friction_coef),
+            collider: handle,
+            material: mat_e,
+            friction: f64::from(friction_coef),
+            friction_pair,
             restitution: mat.restitution.map(f64::from),
         };
         if applied == Some(&authored) { continue; }
         if let Some(c) = world.collider_mut(handle) {
-            c.set_friction(friction_coef as f64);
+            if let Err(err) = c.set_friction(friction_coef as f64) {
+                warn!("gearbox-physics: invalid material friction on {entity:?}: {err}");
+            }
+            if let Some(pair) = friction_pair
+                && let Err(err) = c.set_friction_coefficients(Some(pair))
+            {
+                warn!("gearbox-physics: invalid static/dynamic friction pair on {entity:?}: {err}");
+            }
             if let Some(r) = mat.restitution {
                 c.set_restitution(r as f64);
             }

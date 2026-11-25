@@ -433,13 +433,24 @@ mod tests {
         };
         let chassis = backend.insert_body(dynamic(100.0));
         let wheel = backend.insert_body(dynamic(1.0));
-        backend.insert_joint(anchor, chassis, JointDesc::new(
-            JointKind::Prismatic { axis: DVec3::Y },
-            Pose::from_translation(DVec3::Y * 0.48), Pose::IDENTITY,
-        ));
-        let joint = backend.insert_joint(chassis, wheel, JointDesc::new(
-            JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY,
-        ));
+        backend
+            .insert_joint(
+                Some(anchor),
+                chassis,
+                JointDesc::new(
+                    JointKind::Prismatic { axis: DVec3::Y },
+                    Pose::from_translation(DVec3::Y * 0.48),
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
+        let joint = backend
+            .insert_joint(
+                Some(chassis),
+                wheel,
+                JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY),
+            )
+            .unwrap();
         backend.configure_wheel(WheelForceDesc {
             body: wheel, joint, local_hub: DVec3::ZERO, forward: DVec3::X,
             radius: 0.5, supported_mass: 101.0,
@@ -478,7 +489,7 @@ mod tests {
                     }, true);
                 }
                 physics.set_wheel_pressures(&[(wheel, target)]).unwrap();
-                for _ in 0..steps { physics.backend.step(&|_, _| false); }
+                for _ in 0..steps { physics.backend.step(&|_, _| false).unwrap(); }
                 let output = physics.wheel_output(wheel).unwrap();
                 let pressure = output.pressure.unwrap();
                 assert_eq!(pressure.pressure_pa, target);
@@ -605,15 +616,17 @@ mod tests {
             inertia: Inertia::Principal(DVec3::ONE),
         });
         let wheel = backend.insert_body(wheel_desc);
-        let joint = backend.insert_joint(
-            bearing,
-            wheel,
-            JointDesc::new(
-                JointKind::Revolute { axis: DVec3::Z },
-                Pose::IDENTITY,
-                Pose::IDENTITY,
-            ),
-        );
+        let joint = backend
+            .insert_joint(
+                Some(bearing),
+                wheel,
+                JointDesc::new(
+                    JointKind::Revolute { axis: DVec3::Z },
+                    Pose::IDENTITY,
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
         let ground = backend
             .insert_collider(
                 ColliderDesc::new(Shape::Cuboid {
@@ -634,7 +647,7 @@ mod tests {
                 tyre: Some(PressureTyreDesc::reference(0.4)),
             })
             .unwrap();
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
         assert!(backend.wheel_output(wheel).unwrap().in_contact);
         let body = app
             .world_mut()
@@ -705,7 +718,7 @@ mod tests {
         {
             let mut physics = app.world_mut().resource_mut::<PhysicsWorld>();
             physics.collider_mut(ground).unwrap().set_enabled(false);
-            physics.backend.step(&|_, _| false);
+            physics.backend.step(&|_, _| false).unwrap();
         }
         app.update();
         let restored = reference_positions(
@@ -755,7 +768,13 @@ mod tests {
         let mut wheel_desc = BodyDesc::dynamic().pose(pose);
         wheel_desc.additional_mass = Some(MassProps { local_com: DVec3::ZERO, mass: 100.0, inertia: Inertia::Principal(DVec3::ONE) });
         let wheel = backend.insert_body(wheel_desc);
-        let joint = backend.insert_joint(bearing, wheel, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY));
+        let joint = backend
+            .insert_joint(
+                Some(bearing),
+                wheel,
+                JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY),
+            )
+            .unwrap();
         let ground = backend
             .insert_collider(ColliderDesc::new(Shape::Cuboid { half_extents: DVec3::new(10.0, 0.1, 10.0) }).translation(-DVec3::Y * 0.1))
             .unwrap();
@@ -766,7 +785,7 @@ mod tests {
                 radius: 1.0, supported_mass: 100.0, tyre: Some(PressureTyreDesc::reference(0.4)),
             })
             .unwrap();
-        backend.step(&|_, _| false);
+        backend.step(&|_, _| false).unwrap();
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>().add_plugins(TyreMeshPlugin);
         let at = GlobalTransform::from_translation(Vec3::Y * 0.8);

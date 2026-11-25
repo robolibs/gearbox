@@ -22,24 +22,28 @@ fn fixture(reverse: bool) -> (App, Entity, [Entity; 3], [BodyId; 3], BodyId) {
         ));
         physics.entity_to_body.insert(entities[index], ids[index]);
     }
-    physics.insert_joint(
-        ids[0],
-        ids[1],
-        JointDesc::new(
-            JointKind::Prismatic { axis: DVec3::Y },
-            Pose::from_translation(-DVec3::Y * 0.5),
-            Pose::IDENTITY,
-        ),
-    );
-    physics.insert_joint(
-        ids[1],
-        ids[2],
-        JointDesc::new(
-            JointKind::Revolute { axis: DVec3::X },
-            Pose::IDENTITY,
-            Pose::IDENTITY,
-        ),
-    );
+    physics
+        .insert_joint(
+            Some(ids[0]),
+            ids[1],
+            JointDesc::new(
+                JointKind::Prismatic { axis: DVec3::Y },
+                Pose::from_translation(-DVec3::Y * 0.5),
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
+    physics
+        .insert_joint(
+            Some(ids[1]),
+            ids[2],
+            JointDesc::new(
+                JointKind::Revolute { axis: DVec3::X },
+                Pose::IDENTITY,
+                Pose::IDENTITY,
+            ),
+        )
+        .unwrap();
     let collider_entity = app
         .world_mut()
         .spawn((Transform::IDENTITY, ChildOf(entities[2]), Name::new("tyre")))

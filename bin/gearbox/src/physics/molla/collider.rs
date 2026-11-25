@@ -7,27 +7,37 @@ pub(super) struct ColliderAccess {
 }
 
 impl ColliderAccess {
+    fn try_edit(
+        &mut self,
+        change: impl FnOnce(&mut rt::ColliderDesc) -> molla_core::Result<()>,
+        recompute: bool,
+    ) -> Result<(), String> {
+        let mut world = self.shared.world();
+        let mut desc = world
+            .scene
+            .collider(self.handle)
+            .ok_or_else(|| "unknown runtime collider handle".to_string())?
+            .clone();
+        let parent = desc.parent;
+        change(&mut desc)
+            .and_then(|()| world.scene.replace_collider(self.handle, desc))
+            .map_err(|e| e.to_string())?;
+        if recompute
+            && let Some(parent) = parent
+        {
+            world.recompute_body_mass(parent).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn edit(
         &mut self,
         change: impl FnOnce(&mut rt::ColliderDesc) -> molla_core::Result<()>,
         recompute: bool,
     ) {
-        let mut world = self.shared.world();
-        let mut desc = world
-            .scene
-            .collider(self.handle)
-            .expect("collider handle")
-            .clone();
-        let parent = desc.parent;
-        let result =
-            change(&mut desc).and_then(|()| world.scene.replace_collider(self.handle, desc));
-        if result.is_ok()
-            && recompute
-            && let Some(parent) = parent
-        {
-            apply(world.recompute_body_mass(parent));
+        if let Err(error) = self.try_edit(change, recompute) {
+            bevy::log::error!("molla: edit rejected: {error}");
         }
-        apply(result);
     }
 }
 
@@ -110,6 +120,16 @@ impl Collider for ColliderAccess {
             .expect("collider handle")
             .friction
     }
+    fn friction_coefficients(&self) -> Option<FrictionCoefficients> {
+        self.shared
+            .world()
+            .scene
+            .collider(self.handle)
+            .expect("collider handle")
+            .contact_material
+            .friction
+            .map(convert::friction_coefficients_back)
+    }
     fn restitution(&self) -> f64 {
         self.shared
             .world()
@@ -167,17 +187,35 @@ impl ColliderMut for ColliderAccess {
             apply(world.recompute_body_mass(parent));
         }
     }
-    fn set_friction(&mut self, friction: f64) {
-        if self.friction() == friction {
-            return;
+    fn set_friction(&mut self, friction: f64) -> Result<(), String> {
+        if !friction.is_finite() || friction < 0.0 {
+            return Err("collider friction must be finite and nonnegative".into());
         }
-        self.edit(
+        // Only skip when both the scalar matches AND no explicit pair needs clearing.
+        if self.friction() == friction && self.friction_coefficients().is_none() {
+            return Ok(());
+        }
+        self.try_edit(
             |c| {
                 c.friction = friction;
+                c.contact_material.friction = None;
                 Ok(())
             },
             false,
-        );
+        )
+    }
+    fn set_friction_coefficients(&mut self, value: Option<FrictionCoefficients>) -> Result<(), String> {
+        let pair = value.map(convert::friction_coefficients);
+        if let Some(pair) = pair {
+            pair.validate().map_err(|e| e.to_string())?;
+        }
+        self.try_edit(
+            |c| {
+                c.contact_material.friction = pair;
+                Ok(())
+            },
+            false,
+        )
     }
     fn set_restitution(&mut self, restitution: f64) {
         if self.restitution() == restitution {

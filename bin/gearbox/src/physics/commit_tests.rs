@@ -33,7 +33,7 @@ fn rig(prismatic: bool, inertia: f64, drive: Option<DriveSpec>, joint_name: &str
     desc.additional_mass = Some(MassProps { mass: inertia, local_com: DVec3::ZERO, inertia: Inertia::Principal(DVec3::splat(inertia)) });
     let body = world.insert_body(desc);
     let kind = if prismatic { JointKind::Prismatic { axis: DVec3::X } } else { JointKind::Revolute { axis: DVec3::Z } };
-    let joint = world.insert_joint(post, body, JointDesc::new(kind, Pose::IDENTITY, Pose::IDENTITY));
+    let joint = world.insert_joint(Some(post), body, JointDesc::new(kind, Pose::IDENTITY, Pose::IDENTITY)).unwrap();
     let axis = if prismatic { JointAxis::LinX } else { JointAxis::AngX };
     let key = DofKey { machine: "rig".into(), generation: 1, joint: joint_name.into(), dof: if prismatic { DofToken::Linear } else { DofToken::Angular } };
     world.bind_dof(
@@ -163,7 +163,7 @@ pub(crate) fn c04() {
         let body = world.insert_body(desc);
         let mut joint = JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY);
         joint.motors.extend(motor);
-        let id = world.insert_joint(post, body, joint);
+        let id = world.insert_joint(Some(post), body, joint).unwrap();
         world.body_mut(body).unwrap().set_angvel(DVec3::new(0.0, 0.0, 1.0), true);
         (id, body)
     };
@@ -203,10 +203,10 @@ pub(crate) fn c05() {
     let mut world = PhysicsWorld::default();
     let a = world.insert_body(BodyDesc::fixed());
     let b = world.insert_body(BodyDesc::dynamic());
-    let tree = world.insert_joint(a, b, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY));
+    let tree = world.insert_joint(Some(a), b, JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY)).unwrap();
     let mut closure = JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY);
     closure.loop_closure = true;
-    let closure = world.insert_joint(a, b, closure);
+    let closure = world.insert_joint(Some(a), b, closure).unwrap();
     let owner = OwnerId::new(OwnerClass::Controller, "rig", "drive");
     for (joint, name, owned) in [(tree, "/tree", true), (closure, "/closure", false)] {
         let key = DofKey { machine: "rig".into(), generation: 1, joint: name.into(), dof: DofToken::Angular };

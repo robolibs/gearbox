@@ -98,7 +98,11 @@ fn works_soil(prim_path: &str) -> bool {
 fn rolling_rate(physics: &PhysicsWorld, joint: JointId, axis: DVec3, radius: f64) -> Option<f64> {
     let frame = physics.joint(joint)?.frame1();
     let (parent, part) = physics.joint_bodies(joint)?;
-    let axle = physics.body(parent)?.rotation() * frame.rotation * axis;
+    let parent_rot = match parent {
+        Some(p) => physics.body(p)?.rotation(),
+        None => glam::DQuat::IDENTITY,
+    };
+    let axle = parent_rot * frame.rotation * axis;
     Some(DVec3::Y.cross(physics.body(part)?.linvel()).dot(axle) / radius.max(0.05))
 }
 

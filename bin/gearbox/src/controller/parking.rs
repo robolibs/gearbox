@@ -33,12 +33,12 @@ mod tests {
         let spin = || JointDesc::new(JointKind::Revolute { axis: DVec3::Z }, Pose::IDENTITY, Pose::IDENTITY);
         if looped {
             let hub = physics.insert_body(desc);
-            physics.insert_joint(parent, hub, spin());
-            physics.insert_joint(hub, wheel, spin());
+            physics.insert_joint(Some(parent), hub, spin()).unwrap();
+            physics.insert_joint(Some(hub), wheel, spin()).unwrap();
         }
         let mut wheel_joint = spin();
         wheel_joint.loop_closure = looped;
-        let joint = physics.insert_joint(parent, wheel, wheel_joint);
+        let joint = physics.insert_joint(Some(parent), wheel, wheel_joint).unwrap();
         (
             physics,
             JointVelocityTarget {

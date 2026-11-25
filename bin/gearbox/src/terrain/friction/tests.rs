@@ -29,15 +29,17 @@ fn fixture() -> (App, [BodyId; 2], ColliderId) {
         backend
             .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.5 }).parent(wheel))
             .unwrap();
-        let joint = backend.insert_joint(
-            parent,
-            wheel,
-            JointDesc::new(
-                JointKind::Revolute { axis: -DVec3::Z },
-                Pose::IDENTITY,
-                Pose::IDENTITY,
-            ),
-        );
+        let joint = backend
+            .insert_joint(
+                Some(parent),
+                wheel,
+                JointDesc::new(
+                    JointKind::Revolute { axis: -DVec3::Z },
+                    Pose::IDENTITY,
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
         backend
             .configure_wheel(WheelForceDesc {
                 body: wheel,
@@ -285,7 +287,8 @@ fn inherited_friction_updates_when_collider_material_changes() {
         .resource_mut::<PhysicsWorld>()
         .collider_mut(ground)
         .unwrap()
-        .set_friction(1.2);
+        .set_friction(1.2)
+        .unwrap();
     app.update();
     let after = step(&mut app, wheels);
     assert_eq!(after[0].grip_force, 0.0);
