@@ -167,6 +167,7 @@ fn matching_topics(ctx: &Ctx, prefix: Option<&str>) -> Result<Vec<TopicEntry>> {
     // to answer a resync.
     let _ = client.agent.reconcile_now();
     let mut entries = client.agent.directory().all_entries();
+    entries.retain(|entry| !matches!(entry.exchange(), ExchangeKind::Presence));
     if let Some(prefix) = prefix {
         let prefix = prefix.trim_end_matches('/');
         entries.retain(|entry| {
@@ -215,5 +216,6 @@ fn exchange_label(kind: ExchangeKind) -> &'static str {
         ExchangeKind::QueAns => "queans",
         ExchangeKind::PutAck => "putack",
         ExchangeKind::Pip => "pip",
+        ExchangeKind::Presence => "presence",
     }
 }

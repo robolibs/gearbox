@@ -146,16 +146,16 @@ dependencies = [
 [[package]]
 name = "agentio"
 version = "0.1.0"
-source = "git+https://github.com/robolibs/agentio?rev=339bfaa63fb584405837ed420b4724d90986fbeb#339bfaa63fb584405837ed420b4724d90986fbeb"
+source = "git+https://github.com/robolibs/agentio?rev=93429f4ce2c634903555e09a5fda989036c6f110#93429f4ce2c634903555e09a5fda989036c6f110"
 dependencies = [
  "authbox",
  "datapod",
+ "libc",
  "peerbus",
  "postcard",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
- "tokio",
  "tracing",
 ]
 
@@ -7280,7 +7280,7 @@ dependencies = [
 [[package]]
 name = "peerbus"
 version = "0.4.2"
-source = "git+https://github.com/robolibs/peerbus?rev=072201afa00b4e9fcef45243a65ed954c77495ab#072201afa00b4e9fcef45243a65ed954c77495ab"
+source = "git+https://github.com/robolibs/peerbus?rev=5ec9d8898d0db7ff034a15376f3aa41b87f36aff#5ec9d8898d0db7ff034a15376f3aa41b87f36aff"
 dependencies = [
  "authbox",
  "blake3",
