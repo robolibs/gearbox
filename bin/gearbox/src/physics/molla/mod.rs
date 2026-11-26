@@ -120,16 +120,28 @@ impl PhysicsBackendMode {
             .as_deref()
         {
             Some("gpu") => Self::Gpu,
-            Some("auto") => Self::Auto,
-            Some("cpu") | None | Some("") => Self::Cpu,
+            Some("auto") | None | Some("") => Self::Auto,
+            Some("cpu") => Self::Cpu,
             Some(other) => {
                 bevy::log::warn!(
-                    "gearbox-physics: unknown GEARBOX_PHYSICS_BACKEND={other:?}; using cpu"
+                    "gearbox-physics: unknown GEARBOX_PHYSICS_BACKEND={other:?}; using auto (GPU default)"
                 );
-                Self::Cpu
+                Self::Auto
             }
         }
     }
+}
+
+fn shared_gpu_engine() -> Result<Arc<molla_compute::Engine>, String> {
+    static ENGINE: std::sync::OnceLock<Result<Arc<molla_compute::Engine>, String>> =
+        std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            molla_compute::Engine::new_gpu()
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        })
+        .clone()
 }
 
 impl MollaBackend {
@@ -172,29 +184,37 @@ impl MollaBackend {
     }
 
     /// Explicitly construct a GPU `RigidWorld` with custom broad-phase / island capacities.
+    /// Uses `FeatherstoneExecution::FlatScratch` (`featherstone_wide.wgsl`) for fast <1s
+    /// pipeline compilation and 1–64 joint articulation support.
     pub fn new_gpu_with_capacity(
         engine: Arc<molla_compute::Engine>,
         capacity: molla_solvers::rigid_world::GpuContactCapacity,
     ) -> Result<Self, String> {
         let scene = rt::RigidScene::new().map_err(|e| e.to_string())?;
-        let mut world =
-            RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine, capacity)
-                .map_err(|e| e.to_string())?;
+        let mut world = RigidWorld::from_scene_gpu_with_machine_options(
+            scene,
+            engine,
+            capacity,
+            molla_solvers::kernels::FeatherstoneRounding::Storage,
+            molla_solvers::kernels::FeatherstoneExecution::FlatScratch,
+        )
+        .map_err(|e| e.to_string())?;
         world
             .set_sleep_settings(Some(SLEEP))
             .map_err(|e| e.to_string())?;
         Ok(Self::from_world(world, true))
     }
 
-    /// Construct a GPU `RigidWorld` on an independent `molla_compute::Engine` so the
-    /// physics thread never contends with the renderer's swapchain queue.
+    /// Construct a GPU `RigidWorld` on a shared independent `molla_compute::Engine` so the
+    /// physics thread never contends with the renderer's swapchain queue and reuses compiled
+    /// pipelines across scene reloads.
     pub fn new_gpu_default() -> Result<Self, String> {
-        let engine = Arc::new(molla_compute::Engine::new_gpu().map_err(|e| e.to_string())?);
-        Self::new_gpu(engine)
+        Self::new_gpu(shared_gpu_engine()?)
     }
 
-    /// Construct the physics backend selected by `GEARBOX_PHYSICS_BACKEND` (`cpu` | `gpu` | `auto`)
-    /// and optional `GEARBOX_CONTACT_IMPACTS` / `GEARBOX_MOMENTUM_TRANSPORT` solver mode flags.
+    /// Construct the physics backend selected by `GEARBOX_PHYSICS_BACKEND` (`auto` | `gpu` | `cpu`,
+    /// defaulting to GPU via `auto`) and optional `GEARBOX_CONTACT_IMPACTS` /
+    /// `GEARBOX_MOMENTUM_TRANSPORT` solver mode flags.
     pub fn from_env() -> Self {
         let backend = match PhysicsBackendMode::from_env() {
             PhysicsBackendMode::Cpu => Self::default(),

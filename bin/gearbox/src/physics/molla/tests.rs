@@ -1404,18 +1404,119 @@ fn gpu_backend_steps_contacts_exclusions_devices_wheels_tracks_and_breakage() {
             .unwrap();
         sprockets.push(sprocket);
     }
-    for _ in 0..30 {
-        track_world.step();
+    for step_idx in 0..30 {
+        track_world.backend.step(&|_, _| false).unwrap_or_else(|e| panic!("settle step {step_idx} failed: {e}"));
     }
     let start_z = track_world.body(carrier).unwrap().position().translation.z;
     for &s in &sprockets {
         track_world.set_track_speed(s, 0.5).unwrap();
     }
-    for _ in 0..90 {
-        track_world.step();
+    for step_idx in 0..90 {
+        track_world.backend.step(&|_, _| false).unwrap_or_else(|e| panic!("drive step {step_idx} failed: {e}"));
     }
     let delta_z = track_world.body(carrier).unwrap().position().translation.z - start_z;
-    assert!(delta_z > 0.1, "GPU Gearbox tracks should advance carrier: delta_z={delta_z}");
     let t_out = track_world.track_output(sprockets[0]).expect("GPU track output");
+    assert!(
+        delta_z > 0.1,
+        "GPU Gearbox tracks should advance carrier: delta_z={delta_z} pos={:?} vel={:?} t_out={t_out:?} contacts={}",
+        track_world.body(carrier).unwrap().position().translation,
+        track_world.body(carrier).unwrap().linvel(),
+        track_world.contacts().len(),
+    );
     assert!(t_out.contacts > 0 && t_out.travel > 0.1, "{t_out:?}");
+}
+
+#[test]
+#[ignore = "requires GPU adapter"]
+fn default_env_backend_runs_gpu_on_heightfield_trimesh_convex_hull_and_round_cylinder() {
+    // Default `from_env()` must pick GPU when a GPU adapter is present.
+    let mut world = crate::physics::PhysicsWorld::from_env();
+    assert_eq!(world.name(), "molla-gpu", "Gearbox physics should default to GPU");
+
+    // 1. Heightfield terrain at y = 0.
+    let hf = world
+        .insert_collider(
+            ColliderDesc::new(Shape::Heightfield {
+                heights: vec![0.0; 9],
+                rows: 3,
+                cols: 3,
+                scale: DVec3::new(40.0, 1.0, 40.0),
+            })
+            .friction(0.8),
+        )
+        .unwrap();
+
+    // 2. Static TriMesh rock slab sitting above y = 0 at x = 4.
+    let rock_verts = vec![
+        DVec3::new(-1.0, 0.0, -1.0),
+        DVec3::new(1.0, 0.0, -1.0),
+        DVec3::new(1.0, 0.0, 1.0),
+        DVec3::new(-1.0, 0.0, 1.0),
+        DVec3::new(-1.0, 0.5, -1.0),
+        DVec3::new(1.0, 0.5, -1.0),
+        DVec3::new(1.0, 0.5, 1.0),
+        DVec3::new(-1.0, 0.5, 1.0),
+    ];
+    let rock_idx = vec![
+        [4, 6, 5], [4, 7, 6], // top face (+Y)
+        [0, 1, 2], [0, 2, 3],
+        [0, 4, 5], [0, 5, 1],
+        [2, 6, 7], [2, 7, 3],
+        [1, 5, 6], [1, 6, 2],
+        [3, 7, 4], [3, 4, 0],
+    ];
+    world
+        .insert_collider(
+            ColliderDesc::new(Shape::TriMesh { vertices: rock_verts, indices: rock_idx })
+                .translation(DVec3::new(4.0, 0.0, 0.0))
+                .friction(0.7),
+        )
+        .unwrap();
+
+    // 3. Dynamic ConvexHull body dropped onto the Heightfield terrain.
+    let hull_pts = vec![
+        DVec3::new(-0.3, -0.3, -0.3),
+        DVec3::new(0.3, -0.3, -0.3),
+        DVec3::new(0.3, -0.3, 0.3),
+        DVec3::new(-0.3, -0.3, 0.3),
+        DVec3::new(-0.3, 0.3, -0.3),
+        DVec3::new(0.3, 0.3, -0.3),
+        DVec3::new(0.3, 0.3, 0.3),
+        DVec3::new(-0.3, 0.3, 0.3),
+    ];
+    let hull_body = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(0.0, 0.6, 0.0))));
+    world
+        .insert_collider(ColliderDesc::new(Shape::ConvexHull { points: hull_pts }).parent(hull_body))
+        .unwrap();
+
+    // 4. Dynamic RoundCylinder body dropped onto the TriMesh rock slab.
+    let cyl_body = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(4.0, 1.0, 0.0))));
+    world
+        .insert_collider(
+            ColliderDesc::new(Shape::RoundCylinder {
+                half_height: 0.25,
+                radius: 0.2,
+                border_radius: 0.03,
+            })
+            .parent(cyl_body),
+        )
+        .unwrap();
+
+    // 5. Also verify registered wheel ground exclusion coexists with non-wheel Heightfield contacts.
+    world.register_wheel_ground(hf, None).unwrap();
+
+    for _ in 0..90 {
+        world.step();
+    }
+
+    let hull_y = world.body(hull_body).unwrap().position().translation.y;
+    let cyl_y = world.body(cyl_body).unwrap().position().translation.y;
+    assert!(
+        hull_y > 0.2 && hull_y < 0.55,
+        "ConvexHull should rest on Heightfield on GPU: y={hull_y}"
+    );
+    assert!(
+        cyl_y > 0.65 && cyl_y < 1.0,
+        "RoundCylinder should rest on TriMesh rock slab on GPU: y={cyl_y}"
+    );
 }
