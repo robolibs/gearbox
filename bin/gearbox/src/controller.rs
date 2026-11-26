@@ -4899,6 +4899,7 @@ fn sync_agents(
         config.allow = host.allow.clone();
         config.allow_any = host.allow_any;
         config.relay = host.relay;
+        config.trust = Some(bus.host.trust().clone());
         config.controllers = machine
             .controllers
             .iter()

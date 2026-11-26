@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use agentio::{Agent, DirectoryMode, IdentitySource, Registered};
+use agentio::{Agent, DirectoryMode, IdentitySource, Registered, Trust};
 use datapod::robot::{Gnss, Imu, Twist, TurnRadius, WheelEncoders};
 use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer};
 
@@ -33,6 +33,8 @@ pub struct MachineConfig {
     pub allow: Vec<String>,
     pub allow_any: bool,
     pub relay: bool,
+    /// Runtime grants to follow, usually the host's [`crate::HostBus::trust`].
+    pub trust: Option<Trust>,
 }
 
 /// One link as the agent answers it on `/links`.
@@ -89,6 +91,7 @@ impl MachineConfig {
             allow: Vec::new(),
             allow_any: false,
             relay: false,
+            trust: None,
         }
     }
 
@@ -350,6 +353,9 @@ impl MachineAgent {
         }
         if !config.relay {
             builder = builder.no_relay();
+        }
+        if let Some(trust) = &config.trust {
+            builder = builder.trust(trust);
         }
         let agent = builder.build()?;
         let machine_id = config.machine_id.clone();

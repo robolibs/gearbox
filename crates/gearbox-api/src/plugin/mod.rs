@@ -349,26 +349,19 @@ fn serve_host_core(
         Weather::new(&answer)
     });
 
-    let mut granted = Vec::new();
+    // Allowed on the host and every machine agent, those loaded later too,
+    // so a grant reaches a machine dialed directly by did as well.
+    let trust = bus.host.trust().clone();
     bus.host.serve_access_grant(|req| {
         let did = req.did();
         match agentio::did_key::did_key_to_endpoint(&did) {
-            Ok(peer) => {
-                granted.push(peer);
-                Status::ok()
-            }
+            Ok(peer) => match trust.allow(peer) {
+                Ok(_) => Status::ok(),
+                Err(err) => Status::err(code::ERROR, &format!("grant `{did}` failed: {err}")),
+            },
             Err(err) => Status::err(code::USAGE, &format!("bad did `{did}`: {err}")),
         }
     });
-    // Allowed on the live host agent and every machine agent it already
-    // owns, so a grant reaches a machine dialed directly by did too, not
-    // just the host's own directory.
-    for peer in granted {
-        let _ = bus.host.agent.allow_peer(peer);
-        for machine in bus.machines.values() {
-            let _ = machine.agent.allow_peer(peer);
-        }
-    }
 }
 
 fn poll_machine_agents(mut bus: ResMut<GearboxBus>) {

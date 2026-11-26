@@ -49,6 +49,7 @@ impl FakeHost {
                 .with_minimal_links();
             cfg.ephemeral = true;
             cfg.kind = "fake".to_string();
+            cfg.trust = Some(host.trust().clone());
             agents.push(FakeMachine {
                 agent: MachineAgent::new(cfg, endpoint_id)?,
                 x: 0.0,
@@ -96,6 +97,7 @@ impl FakeHost {
                             .with_minimal_links();
                         cfg.ephemeral = true;
                         cfg.kind = "fake".to_string();
+                        cfg.trust = Some(host.trust().clone());
                         if let Ok(agent) = MachineAgent::new(cfg, endpoint_id) {
                             let (x, z, heading) = scene
                                 .lock()
@@ -425,22 +427,13 @@ fn serve_once(
     host.serve_greenhouse_rooms(|_| Vec::new());
     host.serve_greenhouse_act(|_| Status::err(code::USAGE, "no greenhouse"));
 
-    let mut granted = Vec::new();
-    host.serve_access_grant(
-        |req| match agentio::did_key::did_key_to_endpoint(&req.did()) {
-            Ok(peer) => {
-                granted.push(peer);
-                Status::ok()
-            }
+    let trust = host.trust().clone();
+    host.serve_access_grant(|req| {
+        match agentio::did_key::did_key_to_endpoint(&req.did()).and_then(|peer| trust.allow(peer)) {
+            Ok(_) => Status::ok(),
             Err(err) => Status::err(code::USAGE, &format!("bad did: {err}")),
-        },
-    );
-    for peer in granted {
-        let _ = host.agent.allow_peer(peer);
-        for m in agents.iter() {
-            let _ = m.agent.agent.allow_peer(peer);
         }
-    }
+    });
 
     for m in agents.iter_mut() {
         m.agent.poll();

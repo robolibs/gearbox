@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use agentio::{Agent, DirectoryMode, IdentitySource, Registered};
+use agentio::{Agent, DirectoryMode, IdentitySource, Registered, Trust};
 use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer};
 
 use crate::registry::{self, RegistryEntry};
@@ -97,6 +97,8 @@ fn read_cli_did() -> Option<String> {
 pub struct HostBus {
     pub agent: Agent,
     pub config: HostConfig,
+    /// Peers granted while running, shared with every machine agent.
+    trust: Trust,
     started: Instant,
     started_unix_ms: u64,
     info: Registered<ReqServer<Env, Env>>,
@@ -128,12 +130,14 @@ impl HostBus {
         } else {
             IdentitySource::Name(format!("gearbox/{}", config.instance))
         };
+        let trust = Trust::new();
         let mut builder = Agent::builder()
             .name(config.instance.clone())
             .identity(identity)
             .directory(DirectoryMode::Replicated)
             .local_config(shm_limits())
-            .allow_peers(config.allow.iter().cloned());
+            .allow_peers(config.allow.iter().cloned())
+            .trust(&trust);
         if config.allow_any {
             builder = builder.allow_any_peer();
         }
@@ -143,6 +147,7 @@ impl HostBus {
         let agent = builder.build()?;
 
         let bus = Self {
+            trust,
             info: agent.req_server(topics::HOST_INFO)?,
             clock: Arc::new(ClockLane(Mutex::new(ClockDesk {
                 server: agent.req_server(topics::SCENE_CLOCK)?,
@@ -226,6 +231,12 @@ impl HostBus {
             self.config.allow.len(),
             self.config.allow_any,
         )
+    }
+
+    /// The peers granted at runtime: the host and every machine agent built
+    /// with it allow each one, machines loaded later included.
+    pub fn trust(&self) -> &Trust {
+        &self.trust
     }
 
     pub fn serve_info(&mut self, f: impl FnMut(Ping) -> HostInfo) -> usize {
