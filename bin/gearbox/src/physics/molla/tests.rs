@@ -1156,3 +1156,266 @@ fn space_devices_thrusters_reaction_wheels_gnc_and_orbital_field_step_through_ba
     backend.remove_device(wheel);
     backend.remove_device(thruster);
 }
+
+#[test]
+fn attachment_pair_exclusions_preserve_authored_filters_and_sync_to_scene() {
+    let mut world = crate::physics::PhysicsWorld::default();
+    let a = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(0.0, 2.0, 0.0))));
+    let b = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(0.0, 2.1, 0.0))));
+    let c = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(0.0, 2.2, 0.0))));
+    world.insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).parent(a)).unwrap();
+    world.insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).parent(b)).unwrap();
+    world.insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).parent(c)).unwrap();
+
+    world.filter_pair(a, b);
+    world.set_attachment_pair_excluded(a, b, true);
+    world.set_attachment_pair_excluded(a, c, true);
+    assert!(world.attachment_filtered_pairs.contains(&(a, b)));
+    assert!(world.attachment_filtered_pairs.contains(&(a, c)));
+
+    // Detaching removes the attachment exclusion for (a, c) while keeping authored (a, b).
+    world.set_attachment_pair_excluded(a, b, false);
+    world.set_attachment_pair_excluded(a, c, false);
+    assert!(!world.attachment_filtered_pairs.contains(&(a, b)));
+    assert!(!world.attachment_filtered_pairs.contains(&(a, c)));
+    assert!(world.filtered_pairs.contains(&(a, b)));
+}
+
+#[test]
+#[ignore = "requires GPU adapter"]
+fn gpu_backend_steps_contacts_exclusions_devices_wheels_tracks_and_breakage() {
+    // 1. Contacts + attachment pair exclusions + devices + breakage in PhysicsWorld on GPU.
+    let backend = MollaBackend::new_gpu_default().expect("GPU MollaBackend");
+    assert!(backend.is_gpu());
+    assert_eq!(backend.name(), "molla-gpu");
+    let mut world = crate::physics::PhysicsWorld::with_backend(Box::new(backend));
+    world.set_settings(SolverSettings {
+        dt: 1.0 / 120.0,
+        solver_iterations: 16,
+        internal_iterations: 2,
+    });
+
+    let ground_body = world.insert_body(BodyDesc::fixed());
+    let ground_col = world
+        .insert_collider(
+            ColliderDesc::new(Shape::Cuboid { half_extents: DVec3::new(30.0, 0.1, 30.0) })
+                .translation(DVec3::new(0.0, -0.1, 0.0))
+                .friction(0.85)
+                .parent(ground_body),
+        )
+        .unwrap();
+
+    // Landed ball collides with ground; ghost ball is attachment-excluded from ground and falls through.
+    let landed = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(-4.0, 0.35, 0.0))));
+    world
+        .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).parent(landed))
+        .unwrap();
+    let ghost = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(-6.0, 0.35, 0.0))));
+    world
+        .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.2 }).parent(ghost))
+        .unwrap();
+    world.set_attachment_pair_excluded(ghost, ground_body, true);
+
+    // Thruster + reaction wheel on a free body high above ground.
+    let sat = world.insert_body(dynamic().pose(Pose::from_translation(DVec3::new(10.0, 10.0, 0.0))));
+    let thruster = world
+        .insert_thruster(ThrusterDesc::ideal(sat, Pose::IDENTITY, 40.0))
+        .unwrap();
+    world.set_thruster_throttle(thruster, 1.0).unwrap();
+    let rw = world
+        .insert_reaction_wheel(ReactionWheelDesc {
+            body: sat,
+            axis: DVec3::Z,
+            inertia: 0.5,
+            max_torque: 5.0,
+            max_speed: 200.0,
+            initial_speed: 0.0,
+            gimbal: None,
+        })
+        .unwrap();
+    world
+        .command_reaction_wheel(rw, ReactionWheelCommand::Torque(2.0))
+        .unwrap();
+
+    // Breakable joint supporting a heavy weight.
+    let anchor = world.insert_body(BodyDesc::fixed().pose(Pose::from_translation(DVec3::new(0.0, 6.0, -5.0))));
+    let mut weight_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::new(0.0, 5.0, -5.0)));
+    weight_desc.additional_mass = Some(MassProps {
+        mass: 50.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(2.0)),
+    });
+    let weight = world.insert_body(weight_desc);
+    let mut break_joint = JointDesc::new(
+        JointKind::Fixed,
+        Pose::IDENTITY,
+        Pose::from_translation(DVec3::Y),
+    );
+    break_joint.break_limits = Some(BreakLimits { force: Some(50.0), torque: None });
+    let fragile = world.insert_joint(Some(anchor), weight, break_joint).unwrap();
+
+    // Wheeled chassis on ground_col (excluded from geometric contact via register_wheel_ground).
+    world.register_wheel_ground(ground_col, None).unwrap();
+    let mut chassis_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::new(0.0, 0.49, 4.0)));
+    chassis_desc.additional_mass = Some(MassProps {
+        mass: 80.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(10.0)),
+    });
+    let chassis = world.insert_body(chassis_desc);
+    let chassis_rail = JointDesc::new(
+        JointKind::Prismatic { axis: DVec3::X },
+        Pose::from_translation(DVec3::new(0.0, 0.49, 4.0)),
+        Pose::IDENTITY,
+    );
+    world.insert_joint(None, chassis, chassis_rail).unwrap();
+    let mut wheel_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::new(0.0, 0.49, 4.0)));
+    wheel_desc.additional_mass = Some(MassProps {
+        mass: 10.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(1.0)),
+    });
+    let wheel = world.insert_body(wheel_desc);
+    world
+        .insert_collider(ColliderDesc::new(Shape::Ball { radius: 0.5 }).parent(wheel))
+        .unwrap();
+    let mut spin_desc = JointDesc::new(
+        JointKind::Revolute { axis: -DVec3::Z },
+        Pose::IDENTITY,
+        Pose::IDENTITY,
+    );
+    spin_desc.motors.push(MotorDesc {
+        axis: JointAxis::AngX,
+        model: Some(MotorModel::Force),
+        target: Some(MotorTarget::Velocity { target: 6.0, damping: 40.0 }),
+        max_force: Some(250.0),
+    });
+    let spin = world.insert_joint(Some(chassis), wheel, spin_desc).unwrap();
+    world
+        .configure_wheel(WheelForceDesc {
+            body: wheel,
+            joint: spin,
+            local_hub: DVec3::ZERO,
+            forward: DVec3::X,
+            radius: 0.5,
+            supported_mass: 90.0,
+            tyre: None,
+        })
+        .unwrap();
+
+    for _ in 0..60 {
+        world.step();
+    }
+
+    assert!(
+        world.body(landed).unwrap().position().translation.y > 0.1,
+        "landed ball should rest on GPU ground: {:?}",
+        world.body(landed).unwrap().position().translation
+    );
+    assert!(
+        world.body(ghost).unwrap().position().translation.y < -0.5,
+        "attachment-excluded ghost ball should pass through GPU ground: {:?}",
+        world.body(ghost).unwrap().position().translation
+    );
+    assert!(
+        world.body(sat).unwrap().linvel().x > 1.0 && world.body(sat).unwrap().angvel().z < -0.05,
+        "GPU thruster and reaction wheel should drive free body"
+    );
+    let broken = world.drain_joint_break_events();
+    assert!(
+        broken.iter().any(|e| e.joint == fragile),
+        "fragile joint should break on GPU"
+    );
+    assert!(
+        world.body(chassis).unwrap().position().translation.x > 0.1,
+        "GPU wheel should drive chassis forward: {:?}",
+        world.body(chassis).unwrap().position().translation
+    );
+    let w_out = world.wheel_output(wheel).expect("GPU wheel output");
+    assert!(w_out.in_contact && w_out.normal_force > 100.0, "{w_out:?}");
+
+    // 2. Continuous track on a separate GPU PhysicsWorld.
+    let track_backend = MollaBackend::new_gpu_default().expect("GPU track MollaBackend");
+    let mut track_world = crate::physics::PhysicsWorld::with_backend(Box::new(track_backend));
+    track_world.set_settings(SolverSettings {
+        dt: 1.0 / 120.0,
+        solver_iterations: 16,
+        internal_iterations: 2,
+    });
+    track_world
+        .insert_collider(
+            ColliderDesc::new(Shape::Cuboid { half_extents: DVec3::new(20.0, 0.1, 20.0) })
+                .translation(DVec3::new(0.0, -0.1, 0.0))
+                .friction(0.85),
+        )
+        .unwrap();
+    let mut carrier_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::Y * 0.2));
+    carrier_desc.additional_mass = Some(MassProps {
+        mass: 500.0,
+        local_com: DVec3::ZERO,
+        inertia: Inertia::Principal(DVec3::splat(80.0)),
+    });
+    let carrier = track_world.insert_body(carrier_desc);
+    let mut sprockets = Vec::new();
+    for side in [-1.0, 1.0] {
+        let contact = track_world
+            .insert_collider(
+                ColliderDesc::new(Shape::Cuboid { half_extents: DVec3::new(0.09, 0.06, 0.54) })
+                    .translation(DVec3::new(side * 0.41, -0.08, 0.0))
+                    .friction(0.0)
+                    .parent(carrier),
+            )
+            .unwrap();
+        let offset = DVec3::new(side * 0.41, 0.28, -0.4);
+        let mut s_desc = BodyDesc::dynamic().pose(Pose::from_translation(DVec3::Y * 0.2 + offset));
+        s_desc.additional_mass = Some(MassProps {
+            mass: 8.0,
+            local_com: DVec3::ZERO,
+            inertia: Inertia::Principal(DVec3::splat(0.3)),
+        });
+        let sprocket = track_world.insert_body(s_desc);
+        let joint = track_world
+            .insert_joint(
+                Some(carrier),
+                sprocket,
+                JointDesc::new(
+                    JointKind::Revolute { axis: DVec3::X },
+                    Pose::from_translation(offset),
+                    Pose::IDENTITY,
+                ),
+            )
+            .unwrap();
+        track_world
+            .configure_track(TrackForceDesc {
+                carrier,
+                sprocket,
+                joint,
+                contact_colliders: vec![contact],
+                local_axle: DVec3::X,
+                local_forward: DVec3::Z,
+                pitch_radius: 0.111,
+                longitudinal_friction: 1.0,
+                lateral_friction: 0.9,
+                slip_damping: 20_000.0,
+                max_torque: 500.0,
+                max_power: 4_000.0,
+                speed_gain: 80.0,
+            })
+            .unwrap();
+        sprockets.push(sprocket);
+    }
+    for _ in 0..30 {
+        track_world.step();
+    }
+    let start_z = track_world.body(carrier).unwrap().position().translation.z;
+    for &s in &sprockets {
+        track_world.set_track_speed(s, 0.5).unwrap();
+    }
+    for _ in 0..90 {
+        track_world.step();
+    }
+    let delta_z = track_world.body(carrier).unwrap().position().translation.z - start_z;
+    assert!(delta_z > 0.1, "GPU Gearbox tracks should advance carrier: delta_z={delta_z}");
+    let t_out = track_world.track_output(sprockets[0]).expect("GPU track output");
+    assert!(t_out.contacts > 0 && t_out.travel > 0.1, "{t_out:?}");
+}

@@ -549,13 +549,7 @@ fn set_cross_collisions(
 ) {
     for &a in a {
         for &b in b {
-            for pair in [(a, b), (b, a)] {
-                if enabled {
-                    physics.attachment_filtered_pairs.remove(&pair);
-                } else {
-                    physics.attachment_filtered_pairs.insert(pair);
-                }
-            }
+            physics.set_attachment_pair_excluded(a, b, !enabled);
         }
     }
 }

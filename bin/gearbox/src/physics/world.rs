@@ -115,6 +115,11 @@ impl DerefMut for PhysicsWorld {
 }
 
 impl PhysicsWorld {
+    /// Build a `PhysicsWorld` from `GEARBOX_PHYSICS_BACKEND` (`cpu` | `gpu` | `auto`).
+    pub fn from_env() -> Self {
+        Self::with_backend(Box::new(MollaBackend::from_env()))
+    }
+
     /// Run gearbox on `backend`. This is the seam a second engine plugs into.
     pub fn with_backend(mut backend: Box<dyn PhysicsBackend>) -> Self {
         let step_hz = std::env::var("GEARBOX_PHYSICS_HZ")
@@ -278,6 +283,21 @@ impl PhysicsWorld {
         self.filtered_pairs.insert((a, b));
         self.filtered_pairs.insert((b, a));
         let _ = self.backend.set_body_pair_excluded(a, b, true);
+    }
+
+    /// Suppress or restore contacts between two bodies for a dynamic attachment
+    /// without clobbering authored `filtered_pairs`. Mirrors the effective
+    /// permission into the backend so GPU `RigidWorld` enforces it too.
+    pub fn set_attachment_pair_excluded(&mut self, a: BodyId, b: BodyId, excluded: bool) {
+        for pair in [(a, b), (b, a)] {
+            if excluded {
+                self.attachment_filtered_pairs.insert(pair);
+            } else {
+                self.attachment_filtered_pairs.remove(&pair);
+            }
+        }
+        let effective = excluded || self.filtered_pairs.contains(&(a, b));
+        let _ = self.backend.set_body_pair_excluded(a, b, effective);
     }
 
     /// Remove an entity's body (with its colliders and joints) and forget it.

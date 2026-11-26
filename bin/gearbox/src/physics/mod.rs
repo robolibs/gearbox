@@ -69,8 +69,10 @@ impl Plugin for PhysicsPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::prim_index::PrimIndexPlugin);
         app.init_schedule(world::ControlTick);
-        app.init_resource::<PhysicsWorld>()
-            .init_resource::<PhysicsActive>()
+        if !app.world().contains_resource::<PhysicsWorld>() {
+            app.insert_resource(PhysicsWorld::from_env());
+        }
+        app.init_resource::<PhysicsActive>()
             .init_resource::<ColliderDebugEnabled>()
             // After the clock moves: planned before it, a frame's steps would be the
             // last frame's time, and uneven frames would show as jerks.

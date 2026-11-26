@@ -76,6 +76,62 @@ impl Default for MollaBackend {
     }
 }
 
+/// Default GPU broad-phase pair and per-island contact capacities for real
+/// Gearbox scenes; `GEARBOX_GPU_CONTACT_PAIRS` and
+/// `GEARBOX_GPU_CONTACTS_PER_ISLAND` override them.
+const DEFAULT_GPU_CONTACT_PAIRS: u32 = 512;
+const DEFAULT_GPU_CONTACTS_PER_ISLAND: u32 = 128;
+
+fn gpu_contact_capacity_from_env() -> molla_solvers::rigid_world::GpuContactCapacity {
+    let pairs = std::env::var("GEARBOX_GPU_CONTACT_PAIRS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_GPU_CONTACT_PAIRS);
+    let contacts_per_island = std::env::var("GEARBOX_GPU_CONTACTS_PER_ISLAND")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_GPU_CONTACTS_PER_ISLAND);
+    molla_solvers::rigid_world::GpuContactCapacity { pairs, contacts_per_island }
+}
+
+fn env_flag(name: &str) -> Option<bool> {
+    match std::env::var(name).ok()?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Explicitly select CPU or GPU Molla physics from `GEARBOX_PHYSICS_BACKEND`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysicsBackendMode {
+    Cpu,
+    Gpu,
+    Auto,
+}
+
+impl PhysicsBackendMode {
+    pub fn from_env() -> Self {
+        match std::env::var("GEARBOX_PHYSICS_BACKEND")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("gpu") => Self::Gpu,
+            Some("auto") => Self::Auto,
+            Some("cpu") | None | Some("") => Self::Cpu,
+            Some(other) => {
+                bevy::log::warn!(
+                    "gearbox-physics: unknown GEARBOX_PHYSICS_BACKEND={other:?}; using cpu"
+                );
+                Self::Cpu
+            }
+        }
+    }
+}
+
 impl MollaBackend {
     fn from_world(world: RigidWorld, gpu: bool) -> Self {
         Self {
@@ -112,9 +168,60 @@ impl MollaBackend {
     /// Explicitly construct a GPU `RigidWorld` sharing immutable programs via `engine`.
     /// Never falls back implicitly to CPU on GPU rejection.
     pub fn new_gpu(engine: Arc<molla_compute::Engine>) -> Result<Self, String> {
+        Self::new_gpu_with_capacity(engine, gpu_contact_capacity_from_env())
+    }
+
+    /// Explicitly construct a GPU `RigidWorld` with custom broad-phase / island capacities.
+    pub fn new_gpu_with_capacity(
+        engine: Arc<molla_compute::Engine>,
+        capacity: molla_solvers::rigid_world::GpuContactCapacity,
+    ) -> Result<Self, String> {
         let scene = rt::RigidScene::new().map_err(|e| e.to_string())?;
-        let world = RigidWorld::from_scene_gpu(scene, engine).map_err(|e| e.to_string())?;
+        let mut world =
+            RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine, capacity)
+                .map_err(|e| e.to_string())?;
+        world
+            .set_sleep_settings(Some(SLEEP))
+            .map_err(|e| e.to_string())?;
         Ok(Self::from_world(world, true))
+    }
+
+    /// Construct a GPU `RigidWorld` on an independent `molla_compute::Engine` so the
+    /// physics thread never contends with the renderer's swapchain queue.
+    pub fn new_gpu_default() -> Result<Self, String> {
+        let engine = Arc::new(molla_compute::Engine::new_gpu().map_err(|e| e.to_string())?);
+        Self::new_gpu(engine)
+    }
+
+    /// Construct the physics backend selected by `GEARBOX_PHYSICS_BACKEND` (`cpu` | `gpu` | `auto`)
+    /// and optional `GEARBOX_CONTACT_IMPACTS` / `GEARBOX_MOMENTUM_TRANSPORT` solver mode flags.
+    pub fn from_env() -> Self {
+        let backend = match PhysicsBackendMode::from_env() {
+            PhysicsBackendMode::Cpu => Self::default(),
+            PhysicsBackendMode::Gpu => Self::new_gpu_default()
+                .expect("GEARBOX_PHYSICS_BACKEND=gpu requested but GPU Molla backend failed to initialize"),
+            PhysicsBackendMode::Auto => match Self::new_gpu_default() {
+                Ok(gpu) => gpu,
+                Err(error) => {
+                    bevy::log::warn!(
+                        "gearbox-physics: GEARBOX_PHYSICS_BACKEND=auto GPU init failed ({error}); falling back to CPU"
+                    );
+                    Self::default()
+                }
+            },
+        };
+        let impacts = env_flag("GEARBOX_CONTACT_IMPACTS");
+        let momentum = env_flag("GEARBOX_MOMENTUM_TRANSPORT");
+        if impacts.is_some() || momentum.is_some() {
+            let mut world = backend.shared.world();
+            if let Some(enabled) = impacts {
+                world.solver.contact_impacts = enabled;
+            }
+            if let Some(enabled) = momentum {
+                world.solver.momentum_transport = enabled;
+            }
+        }
+        backend
     }
 
     pub fn is_gpu(&self) -> bool {

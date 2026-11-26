@@ -126,7 +126,7 @@ def Xform "World" {{
         physics.register_wheel_ground(ground, None).unwrap();
         for &a in &bodies["tractor"] {
             for &b in &bodies["implement"] {
-                physics.attachment_filtered_pairs.extend([(a, b), (b, a)]);
+                physics.set_attachment_pair_excluded(a, b, true);
             }
         }
         let services = crate::services::benchmark_schedule(&mut app);
