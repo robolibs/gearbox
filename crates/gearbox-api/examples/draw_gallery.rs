@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gearbox_api::{
     Client, DrawEntity as E, Env, GridCells, IdentitySource, Instance, SceneEvent, colormap,
     draw_flag as flag, draw_op, draw_style as style, event_kind, interact_kind, line_mode,
-    next_sample, panel_kind,
+    RecvPacked, panel_kind,
     peerbus::Subscriber,
     point_style, registry, shape_kind as shape,
     wire::{
@@ -399,7 +399,7 @@ fn feedback(
         if remaining.is_zero() {
             return Err(format!("timed out waiting for DRAW feedback from {ns}/{id}").into());
         }
-        let Some(event) = next_sample::<SceneEvent>(sub, remaining)? else {
+        let Some(event) = sub.recv_packed::<SceneEvent>(remaining)? else {
             return Err(format!("no DRAW feedback from {ns}/{id} before deadline").into());
         };
         if !scoped_event(&event, ns, id) {
@@ -436,7 +436,7 @@ fn event_distance(a: &SceneEvent, b: &SceneEvent) -> f32 {
 fn no_feedback(sub: &mut Subscriber<Env>, ns: &str, id: &str, duration: Duration) -> Result<()> {
     let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
-        let Some(event) = next_sample::<SceneEvent>(sub, deadline.saturating_duration_since(Instant::now()))? else { break };
+        let Some(event) = sub.recv_packed::<SceneEvent>(deadline.saturating_duration_since(Instant::now()))? else { break };
         if scoped_event(&event, ns, id) {
             return Err(format!("unexpected {:?} from idle {ns}/{id}", event.props().get("what")).into());
         }
@@ -611,7 +611,7 @@ fn verify_interactions(client: &Client, instance: &str, bin: &Path, geometry: &P
             a[0], a[1], a[0] + 50.0, a[1] + 16.0))?;
         std::thread::sleep(Duration::from_secs(1));
         let deadline = Instant::now() + Duration::from_millis(600);
-        while let Some(event) = next_sample::<SceneEvent>(&mut events, deadline.saturating_duration_since(Instant::now()))? {
+        while let Some(event) = events.recv_packed::<SceneEvent>(deadline.saturating_duration_since(Instant::now()))? {
             if scoped_event(&event, &ns, "menu") && event.props().get("what").as_deref() == Some("menu_select") {
                 return Err("Escape left the handle menu active".into());
             }
@@ -1674,7 +1674,7 @@ mod tests {
             let mut candidate = normals_probe(mode).unwrap();
             assert!(std::path::Path::new(&candidate.props().get("asset").unwrap()).is_file());
             candidate = candidate.with_prop("asset", &reference.props().get("asset").unwrap());
-            assert_eq!(gearbox_api::pack(&candidate).wire(), gearbox_api::pack(&reference).wire());
+            assert_eq!(gearbox_api::pack(&candidate).unwrap().wire(), gearbox_api::pack(&reference).unwrap().wire());
         }
         assert!(normals_probe("unknown").is_err());
     }
@@ -1688,7 +1688,10 @@ mod tests {
             explicit.validate().unwrap();
             assert!(implicit.instances.is_empty());
             assert_eq!(explicit.instance_count(), 1);
-            assert_eq!(gearbox_api::pack(&implicit.with_instances(&[Instance::default()])).wire(), gearbox_api::pack(&explicit).wire());
+            assert_eq!(
+                gearbox_api::pack(&implicit.with_instances(&[Instance::default()])).unwrap().wire(),
+                gearbox_api::pack(&explicit).unwrap().wire()
+            );
         }
         assert!(drape_probe("ghost", false).is_err());
     }

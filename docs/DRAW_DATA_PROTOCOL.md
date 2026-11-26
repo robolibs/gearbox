@@ -541,7 +541,7 @@ requires matching keys, paired incarnation/base generation, an existing delta ba
 and total bytes within the declared page-count bounds. Scan/page declarations must
 match the header address. Contextual descriptor/store validation, effective quota
 enforcement and generation comparisons still require the store, not merely parsing.
-The legacy generic `serve_req` path alone does not provide these gates. Exact per-view
+The generic envelope path (agentio's `serve_packed`) alone does not provide these gates. Exact per-view
 completion, supersession, retries, quotas and historical results remain pending.
 
 ## Running companion service and Rust negotiation

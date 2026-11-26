@@ -142,7 +142,7 @@ fn unchecked(client: &Client, topic: &str, request: &DataRequest) -> Result<Data
         .agent
         .by_id(client.host.ok_or("host not selected")?)?
         .req_client::<Env, Env>(topic)?;
-    let reply = transport.call(&pack(request))?;
+    let reply = transport.call(&pack(request)?)?;
     Ok(DataReply::unpack_checked(
         reply.header().type_hash,
         reply.payload(),

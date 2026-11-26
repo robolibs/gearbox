@@ -1,7 +1,7 @@
 use datapod::robot::{Imu, TurnRadius, WheelEncoder, WheelEncoders};
 use datapod::{Acceleration, Quaternion, Velocity};
-use gearbox_api::wire::json::{env_from_json, env_to_json, find_by_name, types};
-use gearbox_api::{UsdLoad, category, pack};
+use gearbox_api::wire::json::{env_from_json, env_to_json, find_by_name, to_json, types};
+use gearbox_api::{UsdLoad, category};
 use serde_json::json;
 
 #[test]
@@ -30,7 +30,7 @@ fn flat_keys_become_props_and_names_are_short_or_long() {
     assert_eq!(load.category, category::MACHINE);
     assert_eq!(load.machine_id().as_deref(), Some("oxbo"));
 
-    let back = env_to_json(&pack(&load)).expect("to json");
+    let back = to_json(&load).expect("to json");
     assert_eq!(back["props"]["id"], "bale_1");
     assert_eq!(back["category_name"], "machine");
     assert!(find_by_name("gearbox.usd_load.v1").is_some());
@@ -54,19 +54,19 @@ fn sensor_types_reflect_generically_with_no_hand_written_desc() {
         },
         Quaternion::new(1.0, 0.0, 0.0, 0.0),
     );
-    let value = env_to_json(&pack(&imu)).expect("imu to json");
+    let value = to_json(&imu).expect("imu to json");
     assert_eq!(value["angular_velocity"]["vz"], 0.3);
     assert_eq!(value["linear_acceleration"]["az"], 9.8);
 
     let radius = TurnRadius::new(4.2);
-    let value = env_to_json(&pack(&radius)).expect("turn radius to json");
+    let value = to_json(&radius).expect("turn radius to json");
     assert_eq!(value["radius_m"], 4.2);
 
     let encoders = WheelEncoders::new(vec![
         WheelEncoder::new(0, 1.5, 0.4),
         WheelEncoder::new(1, 1.6, 0.42),
     ]);
-    let value = env_to_json(&pack(&encoders)).expect("wheel encoders to json");
+    let value = to_json(&encoders).expect("wheel encoders to json");
     let wheels = value["wheels"].as_array().expect("wheels array");
     assert_eq!(wheels.len(), 2);
     assert_eq!(wheels[0]["angle_rad"], 1.5);
@@ -87,7 +87,7 @@ fn measurements_and_emit_requests_round_trip_through_json() {
         props: Props::from_pairs(&[("name", "radar_link")]).into_bytes(),
         ..Default::default()
     };
-    let value = env_to_json(&pack(&radar)).expect("measurement to json");
+    let value = to_json(&radar).expect("measurement to json");
     assert_eq!(value["kind"], "radar");
     assert_eq!(value["records"][0][0], 3.0);
     assert!(value["records"][1][0].is_null());
@@ -119,7 +119,7 @@ fn actuator_commands_and_readings_round_trip_through_json() {
         props: Props::from_pairs(&[("name", "boom")]).into_bytes(),
         ..Default::default()
     };
-    let value = env_to_json(&pack(&motor)).expect("motor to json");
+    let value = to_json(&motor).expect("motor to json");
     assert_eq!(value["kind"], "motor");
     assert_eq!(value["records"][0][3], 19.6);
     for (kind, width) in [

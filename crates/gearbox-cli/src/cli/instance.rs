@@ -411,11 +411,7 @@ fn info(ctx: &Ctx, id: Option<String>) -> Result<()> {
     let clock = client.clock(clock_op::GET)?;
     ctx.emit(
         || {
-            let mut v = gearbox_api::wire::json::types()
-                .into_iter()
-                .find(|t| t.name == gearbox_api::HostInfo::CANONICAL_NAME)
-                .and_then(|t| (t.to_json)(gearbox_api::pack(&info).wire()).ok())
-                .unwrap_or(json!({}));
+            let mut v = gearbox_api::wire::json::to_json(&info).unwrap_or(json!({}));
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("name".into(), json!(target.name));
                 obj.insert("did".into(), json!(target.did));

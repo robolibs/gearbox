@@ -25,7 +25,7 @@ pub use client::{
     Client, DEFAULT_DATA_TIMEOUT, DataAdmission, DataCancelOutcome, DataPipelineConfig,
     DataPipelineError, DataPipelineStats, DataRequestCancellation, DataRequestTicket, DrawDataClient, DrawDataError,
     DrawDataPipeline, DataUpload, DataUploadCleanup, DataUploadError, DataUploadPage, DrawDataWriter, WaitVisibleError,
-    MachineClient, next_sample,
+    MachineClient,
 };
 pub use datapod;
 pub use host::{ClockLane, DataLane, DrawLane, HostBus, HostConfig, MAX_PAYLOAD_BYTES};

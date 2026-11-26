@@ -9,7 +9,6 @@ use agentio::{Agent, DirectoryMode, IdentitySource, Registered};
 use datapod::robot::{Gnss, Imu, Twist, TurnRadius, WheelEncoders};
 use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer};
 
-use crate::host::{serve_que, serve_req};
 use crate::topics::{self, machine_sensor_topic, machine_topic};
 use crate::wire::*;
 
@@ -170,7 +169,7 @@ impl MachineLane {
         let attached_to = &lane.attached_to;
         let session = &mut lane.session;
         let next_session = &mut lane.next_session;
-        serve_req(&mut lane.claim, |req: ClaimRequest| {
+        let _ = lane.claim.serve_packed(|req: ClaimRequest| {
             if let Some(master) = attached_to {
                 return ClaimResponse {
                     session: 0,
@@ -197,7 +196,7 @@ impl MachineLane {
         });
 
         let twist = &mut lane.twist;
-        serve_req(&mut lane.cmd_vel, |req: TwistCmd| {
+        let _ = lane.cmd_vel.serve_packed(|req: TwistCmd| {
             if let Some(master) = attached_to {
                 return Status::with(
                     code::REFUSED,
@@ -222,7 +221,7 @@ impl MachineLane {
             }
         });
 
-        serve_req(&mut lane.release, |req: SessionRef| match &*session {
+        let _ = lane.release.serve_packed(|req: SessionRef| match &*session {
             Some(held) if held.id == req.session || req.session == 0 => {
                 *session = None;
                 *twist = Twist::zero();
@@ -268,24 +267,24 @@ impl MachineLane {
     pub fn publish_state(&self, mut state: MachineState) {
         let mut lane = self.lock();
         state.session = lane.session.as_ref().map(|s| s.id).unwrap_or(0);
-        let _ = lane.odom_pub.send(&pack(&state.odom));
-        let _ = lane.state_pub.send(&pack(&state));
+        let _ = lane.odom_pub.send_packed(&state.odom);
+        let _ = lane.state_pub.send_packed(&state);
     }
 
     pub fn publish_encoders(&self, encoders: &WheelEncoders) {
-        let _ = self.lock().encoders_pub.send(&pack(encoders));
+        let _ = self.lock().encoders_pub.send_packed(encoders);
     }
 
     pub fn publish_imu(&self, imu: &Imu) {
-        let _ = self.lock().imu_pub.send(&pack(imu));
+        let _ = self.lock().imu_pub.send_packed(imu);
     }
 
     pub fn publish_gnss(&self, gnss: &Gnss) {
-        let _ = self.lock().gnss_pub.send(&pack(gnss));
+        let _ = self.lock().gnss_pub.send_packed(gnss);
     }
 
     pub fn publish_turn_radius(&self, turn_radius: &TurnRadius) {
-        let _ = self.lock().turn_radius_pub.send(&pack(turn_radius));
+        let _ = self.lock().turn_radius_pub.send_packed(turn_radius);
     }
 }
 
@@ -465,50 +464,46 @@ impl MachineAgent {
         let attached = self.lane.attached_to();
         let session = self.lane.session();
         let (agent, config, tool_descs) = (&self.agent, &self.config, &self.tools);
-        serve_req(&mut self.info, |_: Ping| {
+        let _ = self.info.serve_packed(|_: Ping| {
             machine_info(agent, config, attached.as_deref(), tool_descs, session.is_some())
         });
         let tool_links = &self.tool_links;
-        serve_que(&mut self.links, |_: Ping| {
+        let _ = self.links.answer_packed(|_: Ping| {
             let all_links: Vec<LinkDesc> =
                 config.links.iter().chain(tool_links.iter()).cloned().collect();
             link_records_for(&all_links)
         });
         let master = self.config.machine_id.clone();
         let tools = &self.tools;
-        serve_que(&mut self.tools_q, |_: Ping| {
-            tools.iter().map(|t| t.record(&master)).collect()
+        let _ = self.tools_q.answer_packed(|_: Ping| {
+            tools.iter().map(|t| t.record(&master)).collect::<Vec<_>>()
         });
         while let Ok(Some(pending)) = self.attach.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<AttachRequest>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<AttachRequest>() {
                 Ok(req) => self.pending_attach.push((req, token)),
                 Err(err) => {
-                    let _ = self
-                        .attach
-                        .respond_pending(token, &pack(&Status::err(code::USAGE, &err.to_string())));
+                    let _ = self.attach.respond_packed(token, &Status::err(code::USAGE, &err.to_string()));
                 }
             }
         }
         while let Ok(Some(pending)) = self.detach.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<DetachRequest>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<DetachRequest>() {
                 Ok(req) => self.pending_detach.push((req, token)),
                 Err(err) => {
-                    let _ = self
-                        .detach
-                        .respond_pending(token, &pack(&Status::err(code::USAGE, &err.to_string())));
+                    let _ = self.detach.respond_packed(token, &Status::err(code::USAGE, &err.to_string()));
                 }
             }
         }
         let description = &self.description;
-        serve_req(&mut self.describe, |_: Ping| MachineDescription {
+        let _ = self.describe.serve_packed(|_: Ping| MachineDescription {
             generation: description.generation,
             manifest: description.manifest.clone(),
         });
         while let Ok(Some(pending)) = self.joint_command.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<JointCommand>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<JointCommand>() {
                 Ok(req) => self.pending_joint_commands.push((req, token)),
                 Err(err) => {
                     let ack = JointCommandAck {
@@ -517,13 +512,13 @@ impl MachineAgent {
                         message: err.to_string().into_bytes(),
                         ..Default::default()
                     };
-                    let _ = self.joint_command.respond_pending(token, &pack(&ack));
+                    let _ = self.joint_command.respond_packed(token, &ack);
                 }
             }
         }
         while let Ok(Some(pending)) = self.control.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<ControlRequest>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<ControlRequest>() {
                 Ok(req) => self.pending_control.push((req, token)),
                 Err(err) => {
                     let response = ControlResponse {
@@ -531,13 +526,13 @@ impl MachineAgent {
                         props: Props::from_pairs(&[("message", err.to_string().as_str())]).into_bytes(),
                         ..Default::default()
                     };
-                    let _ = self.control.respond_pending(token, &pack(&response));
+                    let _ = self.control.respond_packed(token, &response);
                 }
             }
         }
         let now = Instant::now();
         let mut commands = std::mem::take(&mut self.commands);
-        serve_req(&mut self.cmd, |req: ControllerCommand| {
+        let _ = self.cmd.serve_packed(|req: ControllerCommand| {
             match &session {
                 Some(held) if held.id == req.session => {
                     commands.push(req);
@@ -553,7 +548,7 @@ impl MachineAgent {
         self.commands = commands;
 
         let mut emits = std::mem::take(&mut self.emits);
-        serve_req(&mut self.emit, |req: EmitRequest| {
+        let _ = self.emit.serve_packed(|req: EmitRequest| {
             if req.link().is_empty() {
                 return Status::err(code::REFUSED, "emit request names no link");
             }
@@ -563,7 +558,7 @@ impl MachineAgent {
         self.emits = emits;
 
         let mut actuations = std::mem::take(&mut self.actuations);
-        serve_req(&mut self.actuate, |req: ActuatorCommand| {
+        let _ = self.actuate.serve_packed(|req: ActuatorCommand| {
             if req.device().is_empty() {
                 return Status::err(code::REFUSED, "actuator command names no device");
             }
@@ -590,7 +585,7 @@ impl MachineAgent {
             )])
             .into_bytes(),
         };
-        serve_req(&mut self.session_q, |_: Ping| info.clone_for_response());
+        let _ = self.session_q.serve_packed(|_: Ping| info.clone_for_response());
     }
 
     pub fn attached_to(&self) -> Option<String> {
@@ -619,27 +614,27 @@ impl MachineAgent {
     }
 
     pub fn respond_joint_command(&mut self, token: ReqReplyToken, ack: &JointCommandAck) {
-        let _ = self.joint_command.respond_pending(token, &pack(ack));
+        let _ = self.joint_command.respond_packed(token, ack);
     }
 
     pub fn respond_control(&mut self, token: ReqReplyToken, response: &ControlResponse) {
-        let _ = self.control.respond_pending(token, &pack(response));
+        let _ = self.control.respond_packed(token, response);
     }
 
     pub fn publish_joint_state(&mut self, state: &JointState) {
-        let _ = self.joint_state_pub.send(&pack(state));
+        let _ = self.joint_state_pub.send_packed(state);
     }
 
     pub fn publish_tf(&mut self, tf: &Tf) {
-        let _ = self.tf_pub.send(&pack(tf));
+        let _ = self.tf_pub.send_packed(tf);
     }
 
     pub fn respond_attach(&mut self, token: ReqReplyToken, status: &Status) {
-        let _ = self.attach.respond_pending(token, &pack(status));
+        let _ = self.attach.respond_packed(token, status);
     }
 
     pub fn respond_detach(&mut self, token: ReqReplyToken, status: &Status) {
-        let _ = self.detach.respond_pending(token, &pack(status));
+        let _ = self.detach.respond_packed(token, status);
     }
 
     fn sensor_pub(&mut self, link: &str) -> Option<&mut Registered<Publisher<Env>>> {
@@ -663,25 +658,25 @@ impl MachineAgent {
     /// send was refused.
     pub fn publish_sensor_imu(&mut self, link: &str, imu: &Imu) -> bool {
         self.sensor_pub(link)
-            .is_some_and(|publisher| publisher.send(&pack(imu)).is_ok())
+            .is_some_and(|publisher| publisher.send_packed(imu).is_ok())
     }
 
     /// One chunk of a simulated LiDAR sweep of the named sensor link.
     pub fn publish_sensor_lidar(&mut self, link: &str, scan: &LidarScan) -> bool {
         self.sensor_pub(link)
-            .is_some_and(|publisher| publisher.send(&pack(scan)).is_ok())
+            .is_some_and(|publisher| publisher.send_packed(scan).is_ok())
     }
 
     /// One row band of a simulated camera frame of the named sensor link.
     pub fn publish_sensor_camera(&mut self, link: &str, frame: &CameraFrame) -> bool {
         self.sensor_pub(link)
-            .is_some_and(|publisher| publisher.send(&pack(frame)).is_ok())
+            .is_some_and(|publisher| publisher.send_packed(frame).is_ok())
     }
 
     /// One reading of a generic sensor link.
     pub fn publish_sensor_measurement(&mut self, link: &str, reading: &Measurement) -> bool {
         self.sensor_pub(link)
-            .is_some_and(|publisher| publisher.send(&pack(reading)).is_ok())
+            .is_some_and(|publisher| publisher.send_packed(reading).is_ok())
     }
 
     /// One reading of an actuator device on `actuators/<device>`.
@@ -695,7 +690,7 @@ impl MachineAgent {
         }
         self.actuator_pubs
             .get_mut(device)
-            .is_some_and(|publisher| publisher.send(&pack(reading)).is_ok())
+            .is_some_and(|publisher| publisher.send_packed(reading).is_ok())
     }
 
     /// Links whose sensor stream has been registered so far.

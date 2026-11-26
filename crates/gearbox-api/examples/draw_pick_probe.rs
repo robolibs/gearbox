@@ -13,7 +13,7 @@ use gearbox_api::peerbus::Subscriber;
 use gearbox_api::wire::draw_data::*;
 use gearbox_api::{
     Client, DataPipelineConfig, DataUpload, DataUploadPage, DrawDataWriter, DrawEntity as E, Env,
-    IdentitySource, SceneEvent, event_kind, interact_kind, next_sample, registry,
+    IdentitySource, RecvPacked, SceneEvent, event_kind, interact_kind, registry,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -162,7 +162,7 @@ impl Probe<'_> {
         let until = Instant::now() + timeout;
         while Instant::now() < until {
             let Some(event) =
-                next_sample::<SceneEvent>(&mut self.events, Duration::from_millis(200))?
+                self.events.recv_packed::<SceneEvent>(Duration::from_millis(200))?
             else {
                 continue;
             };

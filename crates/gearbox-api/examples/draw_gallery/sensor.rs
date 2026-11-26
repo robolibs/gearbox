@@ -7,7 +7,7 @@ fn camera_image(sub: &mut Subscriber<Env>, after: u32) -> Result<(u32, Vec<u8>)>
     let mut pixels = vec![0; 160 * 120 * 4];
     let mut rows = [false; 120];
     while Instant::now() < deadline {
-        let Some(frame) = next_sample::<CameraFrame>(sub, Duration::from_secs(2))? else { continue; };
+        let Some(frame) = sub.recv_packed::<CameraFrame>(Duration::from_secs(2))? else { continue; };
         if frame.channel != CAMERA_COLOR || frame.sample <= after { continue; }
         if (frame.width, frame.height) != (160, 120) { return Err("unexpected sensor dimensions".into()); }
         if sample != frame.sample {

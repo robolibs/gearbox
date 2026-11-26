@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use agentio::{Agent, DirectoryMode, IdentitySource, Registered};
-use datapod::{DataPod, DataPodDecode, DataPodValidate, LeWireHeader};
 use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer};
 
 use crate::registry::{self, RegistryEntry};
@@ -230,7 +229,7 @@ impl HostBus {
     }
 
     pub fn serve_info(&mut self, f: impl FnMut(Ping) -> HostInfo) -> usize {
-        serve_req(&mut self.info, f)
+        self.info.serve_packed(f).unwrap_or(0)
     }
 
     /// Answer the commands the physics thread left and every new one, and
@@ -245,41 +244,45 @@ impl HostBus {
     }
 
     pub fn serve_clear(&mut self, f: impl FnMut(ClearRequest) -> Status) -> usize {
-        serve_req(&mut self.clear, f)
+        self.clear.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_list(&mut self, f: impl FnMut(ListQuery) -> Vec<SceneObject>) -> usize {
-        serve_que(&mut self.list, f)
+        self.list.answer_packed(f).unwrap_or(0)
     }
 
     pub fn serve_usd_load(&mut self, mut f: impl FnMut(UsdLoad) -> Status) -> usize {
         let started = self.started_unix_ms;
-        serve_req(&mut self.usd_load, |req: UsdLoad| {
-            if predates(&req.props, started) {
-                stale_status("load", &req.id())
-            } else {
-                f(req)
-            }
-        })
+        self.usd_load
+            .serve_packed(|req: UsdLoad| {
+                if predates(&req.props, started) {
+                    stale_status("load", &req.id())
+                } else {
+                    f(req)
+                }
+            })
+            .unwrap_or(0)
     }
 
     pub fn serve_usd_delete(&mut self, mut f: impl FnMut(UsdRef) -> Status) -> usize {
         let started = self.started_unix_ms;
-        serve_req(&mut self.usd_delete, |req: UsdRef| {
-            if predates(&req.props, started) {
-                stale_status("delete", &req.id())
-            } else {
-                f(req)
-            }
-        })
+        self.usd_delete
+            .serve_packed(|req: UsdRef| {
+                if predates(&req.props, started) {
+                    stale_status("delete", &req.id())
+                } else {
+                    f(req)
+                }
+            })
+            .unwrap_or(0)
     }
 
     pub fn serve_marker_set(&mut self, f: impl FnMut(MarkerSet) -> Status) -> usize {
-        serve_req(&mut self.marker_set, f)
+        self.marker_set.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_marker_delete(&mut self, f: impl FnMut(MarkerRef) -> Status) -> usize {
-        serve_req(&mut self.marker_delete, f)
+        self.marker_delete.serve_packed(f).unwrap_or(0)
     }
 
     /// Answer every pending draw message with `f` and every listing with
@@ -302,45 +305,45 @@ impl HostBus {
     }
 
     pub fn serve_select(&mut self, f: impl FnMut(Selection) -> Selection) -> usize {
-        serve_req(&mut self.select, f)
+        self.select.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_machines(&mut self, f: impl FnMut(Ping) -> Vec<MachineRef>) -> usize {
-        serve_que(&mut self.machines, f)
+        self.machines.answer_packed(f).unwrap_or(0)
     }
 
     pub fn serve_fields_layout(&mut self, f: impl FnMut(FieldsLayout) -> Status) -> usize {
-        serve_req(&mut self.fields_layout, f)
+        self.fields_layout.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_weather(&mut self, f: impl FnMut(Weather) -> Weather) -> usize {
-        serve_req(&mut self.weather, f)
+        self.weather.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_greenhouse_plants(&mut self, f: impl FnMut(GreenhouseQuery) -> Vec<PlantRecord>) -> usize {
-        serve_que(&mut self.greenhouse_plants, f)
+        self.greenhouse_plants.answer_packed(f).unwrap_or(0)
     }
 
     pub fn serve_greenhouse_rooms(&mut self, f: impl FnMut(Ping) -> Vec<RoomRecord>) -> usize {
-        serve_que(&mut self.greenhouse_rooms, f)
+        self.greenhouse_rooms.answer_packed(f).unwrap_or(0)
     }
 
     pub fn serve_greenhouse_act(&mut self, f: impl FnMut(GreenhouseAction) -> Status) -> usize {
-        serve_req(&mut self.greenhouse_act, f)
+        self.greenhouse_act.serve_packed(f).unwrap_or(0)
     }
 
     pub fn serve_access_grant(&mut self, f: impl FnMut(GrantRequest) -> Status) -> usize {
-        serve_req(&mut self.access_grant, f)
+        self.access_grant.serve_packed(f).unwrap_or(0)
     }
 
     pub fn publish_event(&mut self, event: &SceneEvent) {
-        if let Err(err) = self.events.send(&pack(event)) {
+        if let Err(err) = self.events.send_packed(event) {
             eprintln!("gearbox-api: scene event publish failed: {err}");
         }
     }
 
     pub fn publish_clock(&mut self, state: &ClockState) {
-        let _ = self.clock_state.send(&pack(state));
+        let _ = self.clock_state.send_packed(state);
     }
 }
 
@@ -367,10 +370,10 @@ impl ClockLane {
         let desk = &mut *desk;
         while let Ok(Some(pending)) = desk.server.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<ClockCommand>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<ClockCommand>() {
                 Ok(cmd) if cmd.op == clock_op::GET => {
                     let state = ClockState { world_s, paused: 0, ..desk.base.clone() };
-                    let _ = desk.server.respond_pending(token, &pack(&state));
+                    let _ = desk.server.respond_packed(token, &state);
                 }
                 Ok(cmd) => desk.left.push((cmd, token)),
                 Err(err) => eprintln!("gearbox-api: undecodable request dropped: {err}"),
@@ -385,14 +388,14 @@ impl ClockLane {
         let mut served = 0;
         let mut answer = |server: &mut ReqServer<Env, Env>, base: &mut ClockState, cmd, token| {
             *base = f(cmd);
-            served += server.respond_pending(token, &pack(base)).is_ok() as usize;
+            served += server.respond_packed(token, &*base).is_ok() as usize;
         };
         for (cmd, token) in std::mem::take(&mut desk.left) {
             answer(&mut desk.server, &mut desk.base, cmd, token);
         }
         while let Ok(Some(pending)) = desk.server.take_message() {
             let (sample, token) = pending.into_parts();
-            match unpack::<ClockCommand>(sample.header().type_hash, sample.payload()) {
+            match sample.unpack::<ClockCommand>() {
                 Ok(cmd) => answer(&mut desk.server, &mut desk.base, cmd, token),
                 Err(err) => eprintln!("gearbox-api: undecodable request dropped: {err}"),
             }
@@ -417,7 +420,7 @@ impl DrawLane {
         list: impl FnMut(DrawEntity) -> Vec<DrawEntity>,
     ) -> usize {
         let mut desk = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        serve_req(&mut desk.server, f) + serve_que(&mut desk.list, list)
+        desk.server.serve_packed(f).unwrap_or(0) + desk.list.answer_packed(list).unwrap_or(0)
     }
 }
 
@@ -448,8 +451,6 @@ pub fn shm_limits() -> agentio::LocalConfig {
 /// occupies one shared-memory slot.
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 
-/// Drain every pending request on a req/res server, answering each with
-/// the closure. Undecodable requests are dropped.
 /// Requests left over from a client's session with an earlier instance of
 /// this host arrive again when the host restarts; the `sent_at` stamp tells
 /// them apart from live ones. Unstamped requests pass.
@@ -465,67 +466,4 @@ fn predates(props: &[u8], started_unix_ms: u64) -> bool {
 fn stale_status(what: &str, id: &str) -> Status {
     eprintln!("gearbox-api: dropped {what} `{id}` sent before this instance started");
     Status::err(code::REFUSED, "request predates this instance")
-}
-
-pub fn serve_req<Req, Res>(server: &mut ReqServer<Env, Env>, mut f: impl FnMut(Req) -> Res) -> usize
-where
-    Req: DataPodDecode + DataPodValidate + 'static,
-    Req::Header: LeWireHeader,
-    Res: DataPod + DataPodValidate + 'static,
-    Res::Header: LeWireHeader,
-{
-    let mut served = 0;
-    loop {
-        let (sample, reply) = match server.take() {
-            Ok(Some(pending)) => pending,
-            _ => break,
-        };
-        match unpack::<Req>(sample.header().type_hash, sample.payload()) {
-            Ok(req) => {
-                let res = pack(&f(req));
-                if reply.respond(&res).is_ok() {
-                    served += 1;
-                }
-            }
-            Err(err) => eprintln!("gearbox-api: undecodable request dropped: {err}"),
-        }
-    }
-    served
-}
-
-/// Drain every pending query on a que/ans server, streaming the closure's
-/// answers and finishing each.
-pub fn serve_que<Que, Ans>(
-    server: &mut AnsServer<Env, Env>,
-    mut f: impl FnMut(Que) -> Vec<Ans>,
-) -> usize
-where
-    Que: DataPodDecode + DataPodValidate + 'static,
-    Que::Header: LeWireHeader,
-    Ans: DataPod + DataPodValidate + 'static,
-    Ans::Header: LeWireHeader,
-{
-    let mut served = 0;
-    loop {
-        let pending = match server.take_message() {
-            Ok(Some(pending)) => pending,
-            _ => break,
-        };
-        let (sample, token) = pending.into_parts();
-        let answers = match unpack::<Que>(sample.header().type_hash, sample.payload()) {
-            Ok(que) => f(que),
-            Err(err) => {
-                eprintln!("gearbox-api: undecodable query dropped: {err}");
-                Vec::new()
-            }
-        };
-        for ans in &answers {
-            if server.send_pending(token, &pack(ans)).is_err() {
-                break;
-            }
-        }
-        let _ = server.finish_pending(token);
-        served += 1;
-    }
-    served
 }

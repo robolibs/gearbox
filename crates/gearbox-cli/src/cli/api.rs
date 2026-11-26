@@ -597,8 +597,8 @@ fn doctor(ctx: &Ctx) -> Result<()> {
                                 sim_version == cli_version,
                                 format!("sim {sim_version}, cli {cli_version}"),
                             ));
-                            let _ = client
-                                .call_env(topics::HOST_INFO, &gearbox_api::pack(&Ping::default()));
+                            let _ = gearbox_api::pack(&Ping::default())
+                                .and_then(|ping| client.call_env(topics::HOST_INFO, &ping));
                         }
                         Err(err) => checks.push((
                             format!("instance `{}` answers", target.name),

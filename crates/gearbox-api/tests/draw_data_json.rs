@@ -1,4 +1,4 @@
-use gearbox_api::wire::{draw_data::*, json, pack};
+use gearbox_api::wire::{draw_data::*, json};
 
 #[test]
 fn request_json_preserves_raw_section_order_spacing_and_u64_header_fields() {
@@ -77,7 +77,7 @@ fn json_entrypoints_enforce_typed_metadata_and_do_not_hide_unknown_fields_in_pro
     let mut request = DataRequest::new(data_op::LIST);
     request.host_epoch = 1;
     request.metadata = br#"{"namespace":"", "limit":0, "cursor":null}"#.to_vec();
-    assert!(json::env_to_json(&pack(&request)).is_err());
+    assert!(json::to_json(&request).is_err());
     for value in [
         serde_json::json!({"unexpected":0}),
         serde_json::json!({"operation":-1}),

@@ -107,13 +107,16 @@ impl LidarScan {
             return Err("native capture props exceed 4 KiB".into());
         }
         let previous = std::mem::replace(&mut self.props, props);
-        if pack(self).wire().len() > MAX_PAYLOAD_BYTES {
-            self.props = previous;
-            return Err(
-                "LiDAR chunk with capture exceeds host payload limit; reduce pulse count".into(),
-            );
+        match pack(self).map(|env| env.wire().len() <= MAX_PAYLOAD_BYTES) {
+            Ok(true) => Ok(()),
+            fits => {
+                self.props = previous;
+                Err(fits.err().map_or_else(
+                    || "LiDAR chunk with capture exceeds host payload limit; reduce pulse count".into(),
+                    |err| err.to_string(),
+                ))
+            }
         }
-        Ok(())
     }
 }
 
@@ -124,7 +127,7 @@ pub fn lidar_chunk_capacity(props: &[u8]) -> Result<usize, String> {
         props: props.to_vec(),
         ..Default::default()
     };
-    let header_bytes = pack(&sample).wire().len();
+    let header_bytes = pack(&sample).map_err(|e| e.to_string())?.wire().len();
     let mut count = MAX_PAYLOAD_BYTES
         .saturating_sub(header_bytes)
         .checked_div(16)
@@ -134,7 +137,7 @@ pub fn lidar_chunk_capacity(props: &[u8]) -> Result<usize, String> {
         sample.ranges.resize(count, 0.0);
         sample.points.resize(count * 3, 0.0);
         sample.pulse_count = count as u32;
-        if pack(&sample).wire().len() <= MAX_PAYLOAD_BYTES {
+        if pack(&sample).map_err(|e| e.to_string())?.wire().len() <= MAX_PAYLOAD_BYTES {
             return Ok(count);
         }
         count -= 1;

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gearbox_api::fake::FakeHost;
-use gearbox_api::{Client, IdentitySource, UsdLoad, clock_op, code, next_sample, object_kind};
+use gearbox_api::{Client, IdentitySource, RecvPacked, UsdLoad, clock_op, code, object_kind};
 
 fn client(host: &FakeHost, name: &str) -> Client {
     Client::connect_id(host.endpoint_id, IdentitySource::Random, name).expect("client agent")
@@ -26,7 +26,7 @@ fn host_info_load_list_and_events() {
     assert_eq!(objects.len(), 1);
     assert_eq!(objects[0].props().get("id").as_deref(), Some("bale_1"));
 
-    let ev = next_sample::<gearbox_api::SceneEvent>(&mut events, Duration::from_secs(5))
+    let ev = events.recv_packed::<gearbox_api::SceneEvent>(Duration::from_secs(5))
         .expect("event recv")
         .expect("one loaded event");
     assert_eq!(ev.id(), "bale_1");
@@ -72,7 +72,7 @@ fn machine_claim_drive_and_busy() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let sample = loop {
         oxbo.cmd_vel(session, 1.0, 0.0).expect("cmd_vel");
-        let sample = next_sample::<gearbox_api::MachineState>(&mut state, Duration::from_secs(5))
+        let sample = state.recv_packed::<gearbox_api::MachineState>(Duration::from_secs(5))
             .expect("state recv")
             .expect("state sample");
         let moving = sample.session == session && sample.linear_speed() > 0.0;

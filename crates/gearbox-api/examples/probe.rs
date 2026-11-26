@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use gearbox_api::{
-    Client, IdentitySource, UsdLoad, category, clock_op, next_sample, object_kind, registry,
+    Client, IdentitySource, RecvPacked, UsdLoad, category, clock_op, object_kind, registry,
 };
 
 fn main() {
@@ -148,7 +148,7 @@ fn main() {
             while std::time::Instant::now() < deadline {
                 m.cmd_vel(claim.session, v, w).expect("cmd_vel");
                 if let Ok(Some(s)) =
-                    next_sample::<gearbox_api::MachineState>(&mut state, Duration::from_millis(50))
+                    state.recv_packed::<gearbox_api::MachineState>(Duration::from_millis(50))
                 {
                     let p = s.position();
                     println!(

@@ -212,7 +212,7 @@ pub fn fixture() -> Value {
     packets.push(packet(
         "legacy_lines",
         DrawEntity::CANONICAL_NAME,
-        pack(&legacy),
+        pack(&legacy).unwrap(),
     ));
     let mut lidar = LidarScan {
         sim_time_s: 2.125,
@@ -236,7 +236,7 @@ pub fn fixture() -> Value {
     packets.push(packet(
         "legacy_lidar",
         LidarScan::CANONICAL_NAME,
-        pack(&lidar),
+        pack(&lidar).unwrap(),
     ));
     let mut transform = contracts::scan(1).frame.capture_transform.unwrap();
     transform.stamp.simulation_time_s = lidar.sim_time_s;
@@ -255,7 +255,7 @@ pub fn fixture() -> Value {
     packets.push(packet(
         "lidar_capture",
         LidarScan::CANONICAL_NAME,
-        pack(&lidar),
+        pack(&lidar).unwrap(),
     ));
 
     json!({"revision": 1, "request_header_bytes": 112, "reply_header_bytes": 96,

@@ -50,7 +50,7 @@ fn a_draw_entity_survives_the_wire() {
     .with_fade(0.5)
     .with_urgency(0.25)
     .in_frame("husky/base_link");
-    let env = pack(&entity);
+    let env = pack(&entity).unwrap();
     assert!(env.wire().len() < MAX_PAYLOAD_BYTES);
     let back: DrawEntity = unpack(env.type_hash(), env.wire()).expect("decode");
     assert_eq!(back, entity);
@@ -133,7 +133,7 @@ fn panel_finishes_round_trip_without_recoloring_or_changing_samples() {
                 .with_color(rgba(207, 114, 168, 128)).with_colors(&[draw_color::GREEN, draw_color::MAGENTA])
                 .with_colormap(colormap::VIRIDIS, -2.0, 4.0)
                 .with_prop("panel_finish", finish).with_prop("panel_theme", "light");
-            let env = pack(&entity);
+            let env = pack(&entity).unwrap();
             let back: DrawEntity = unpack(env.type_hash(), env.wire()).unwrap();
             assert_eq!(back, entity);
             back.validate().unwrap();
@@ -159,7 +159,7 @@ fn chunks_fit_a_message_and_assemble_into_the_entity() {
     let chunks = entity.chunks(DRAW_CHUNK_BYTES);
     assert!(chunks.len() > 4, "{} chunks", chunks.len());
     for chunk in &chunks {
-        assert!(pack(chunk).wire().len() <= MAX_PAYLOAD_BYTES, "{} bytes", pack(chunk).wire().len());
+        assert!(pack(chunk).unwrap().wire().len() <= MAX_PAYLOAD_BYTES, "{} bytes", pack(chunk).unwrap().wire().len());
         assert_eq!(chunk.op, draw_op::APPEND);
         assert!(chunk.validate().is_ok());
     }
@@ -316,14 +316,14 @@ fn new_header_fields_and_sections_survive_the_wire() {
     e.ranges = vec![];
     e.cells = vec![7, 8];
     e.quant = 0.02;
-    let back: DrawEntity = unpack(pack(&e).type_hash(), pack(&e).wire()).expect("decode");
+    let back: DrawEntity = unpack(pack(&e).unwrap().type_hash(), pack(&e).unwrap().wire()).expect("decode");
     assert_eq!(back, e);
     assert_eq!((back.vmin, back.vmax, back.quant, back.colormap), (1.0, 0.0, 0.02, colormap::RDYLGN));
     assert_eq!(back.rings, vec![2, 1]);
     assert_eq!(back.qpoints, vec![1, -2, 3]);
     assert_eq!(back.cells, vec![7, 8]);
     let scan = DrawEntity::scan("lab", "scan", &[1.0, f32::INFINITY, 2.5], -0.5, 0.5);
-    let back: DrawEntity = unpack(pack(&scan).type_hash(), pack(&scan).wire()).expect("decode");
+    let back: DrawEntity = unpack(pack(&scan).unwrap().type_hash(), pack(&scan).unwrap().wire()).expect("decode");
     assert_eq!(back.ranges, vec![1000, gearbox_api::wire::draw::NO_RETURN, 2500]);
     assert!(back.validate().is_ok());
 }
@@ -439,7 +439,7 @@ fn update_changes_the_header_and_keeps_the_points() {
     let cloud: Vec<[f32; 3]> = (0..500).map(|i| [i as f32, 0.0, 0.0]).collect();
     store.apply(DrawEntity::points("lab", "cloud", &cloud).with_color(rgba(1, 2, 3, 255)).with_width(0.2), 0.0).unwrap();
     let moved = DrawEntity::update("lab", "cloud").at_yaw([5.0, 6.0, 0.0], 0.5).with_color(rgba(9, 9, 9, 255)).updating(&["pose"]);
-    assert!(pack(&moved).wire().len() < 600, "a header-only message");
+    assert!(pack(&moved).unwrap().wire().len() < 600, "a header-only message");
     store.apply(moved, 1.0).unwrap();
     let live = &store.get("lab", "cloud").unwrap().entity;
     assert_eq!((live.px, live.py), (5.0, 6.0));
@@ -458,7 +458,7 @@ fn update_changes_the_header_and_keeps_the_points() {
 fn blur_roundtrips_and_updates_without_changing_geometry_or_light() {
     let original = DrawEntity::lines("glass", "trail", &[[0.0; 3], [1.0, 0.0, 0.0]])
         .with_blur(0.6).with_glow(0.4).with_color(draw_color::ORANGE).with_width(0.03);
-    let encoded = pack(&original);
+    let encoded = pack(&original).unwrap();
     let copied: DrawEntity = unpack(encoded.type_hash(), encoded.wire()).unwrap();
     assert_eq!(copied.prop_f32("blur"), Some(0.6));
     let mut store = DrawStore::default();
@@ -501,14 +501,14 @@ fn scalar_updates_preserve_every_unspecified_header_and_section() {
         let mut expected = base.clone();
         change(&mut expected);
         let live = &store.get("lab", "energy").unwrap().entity;
-        assert_eq!(pack(live).wire(), pack(&expected).wire(), "selector {mask}");
+        assert_eq!(pack(live).unwrap().wire(), pack(&expected).unwrap().wire(), "selector {mask}");
     }
     let mut store = DrawStore::default();
     store.apply(base.clone(), 0.0).unwrap();
     store.apply(DrawEntity::update("lab", "energy").with_glow(-1.0)
         .with_prop("panel_finish", "white").updating(&["glow", "props"]), 1.0).unwrap();
     let expected = base.with_glow(-1.0).with_prop("panel_finish", "white");
-    assert_eq!(pack(&store.get("lab", "energy").unwrap().entity).wire(), pack(&expected).wire());
+    assert_eq!(pack(&store.get("lab", "energy").unwrap().entity).unwrap().wire(), pack(&expected).unwrap().wire());
 }
 
 #[test]
@@ -604,7 +604,7 @@ fn grids_send_in_runs_and_patch_by_rectangles() {
     assert!(chunks.len() >= 3, "{} chunks", chunks.len());
     let mut store = DrawStore::default();
     for c in &chunks {
-        assert!(pack(c).wire().len() <= MAX_PAYLOAD_BYTES);
+        assert!(pack(c).unwrap().wire().len() <= MAX_PAYLOAD_BYTES);
         store.apply(c.clone(), 0.0).unwrap();
     }
     let live = &store.get("map", "costmap").unwrap().entity;
@@ -654,7 +654,7 @@ fn polygons_chunk_whole_and_a_huge_ring_goes_on_across_chunks() {
     let chunks = big.chunks(DRAW_CHUNK_BYTES);
     assert!(chunks.len() >= 3, "{} chunks", chunks.len());
     for c in &chunks {
-        assert!(pack(c).wire().len() <= MAX_PAYLOAD_BYTES);
+        assert!(pack(c).unwrap().wire().len() <= MAX_PAYLOAD_BYTES);
         store.apply(c.clone(), 0.0).unwrap();
     }
     let live = &store.get("lab", "big").unwrap().entity;

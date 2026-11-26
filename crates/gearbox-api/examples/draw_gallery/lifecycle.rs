@@ -12,7 +12,7 @@ fn exists(client: &Client, ns: &str, id: &str) -> Result<bool> {
 
 fn same_header(client: &Client, expected: &E, stage: &str) -> Result<()> {
     let actual = header(client, &expected.ns(), &expected.id())?;
-    if pack(&actual).wire() != pack(expected).wire() {
+    if pack(&actual)?.wire() != pack(expected)?.wire() {
         return Err(format!("{stage}: unexpected retained header change\nexpected {expected:?}\nactual {actual:?}").into());
     }
     println!("{}", serde_json::json!({"passed": stage}));

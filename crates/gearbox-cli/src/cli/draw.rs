@@ -12,8 +12,8 @@ use clap::{Args as ClapArgs, Subcommand};
 use gearbox_api::wire::draw::parse_color;
 use gearbox_api::wire::draw_widgets::{self as w, Detection3d, DetectionStyle, Glyph, Place, Pose, TerrainGlyph, Zone};
 use gearbox_api::{
-    DrawEntity, GridCells, Instance, SceneEvent, colormap, draw_flag, draw_kind, draw_style, event_kind, interact_kind,
-    line_mode, next_sample, panel_kind, point_style, shape_kind,
+    DrawEntity, GridCells, Instance, RecvPacked, SceneEvent, colormap, draw_flag, draw_kind, draw_style, event_kind,
+    interact_kind, line_mode, panel_kind, point_style, shape_kind,
 };
 use serde_json::json;
 
@@ -1151,7 +1151,7 @@ fn await_event(ctx: &Ctx, ns: &str, id: &str, whats: &[&str], timeout: Option<Du
         if timeout.is_some_and(|t| started.elapsed() > t) {
             return Ok(None);
         }
-        let Some(ev) = next_sample::<SceneEvent>(&mut sub, Duration::from_millis(500))? else {
+        let Some(ev) = sub.recv_packed::<SceneEvent>(Duration::from_millis(500))? else {
             continue;
         };
         let p = ev.props();
@@ -1568,7 +1568,7 @@ pub fn run(ctx: &Ctx, args: Args) -> Result<()> {
             let mut sub = client.events()?;
             let started = Instant::now();
             while started.elapsed().as_secs_f64() < watch {
-                let Some(ev) = next_sample::<SceneEvent>(&mut sub, Duration::from_millis(500))? else {
+                let Some(ev) = sub.recv_packed::<SceneEvent>(Duration::from_millis(500))? else {
                     continue;
                 };
                 let p = ev.props();

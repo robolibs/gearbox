@@ -34,9 +34,9 @@ fn scan(count: usize) -> LidarScan {
 fn optional_capture_preserves_lidar_v1_layout_and_unrelated_props() {
     let mut scan = scan(4);
     assert_eq!(scan.native_capture().unwrap(), None);
-    let before = pack(&scan);
+    let before = pack(&scan).unwrap();
     scan.set_native_capture(&capture()).unwrap();
-    let after = pack(&scan);
+    let after = pack(&scan).unwrap();
     assert_eq!(before.type_hash(), after.type_hash());
     let old_reader: LidarScan = unpack(after.type_hash(), after.wire()).unwrap();
     assert_eq!(old_reader.ranges, vec![1.0; 4]);
@@ -144,13 +144,13 @@ fn real_wire_size_selects_pulse_capacity_with_large_metadata() {
     let mut scan = scan(count);
     scan.props = props.clone();
     scan.set_native_capture(&capture).unwrap();
-    assert!(pack(&scan).wire().len() <= MAX_PAYLOAD_BYTES);
+    assert!(pack(&scan).unwrap().wire().len() <= MAX_PAYLOAD_BYTES);
     scan.rows = 1;
     scan.cols += 1;
     scan.pulse_count += 1;
     scan.ranges.push(1.0);
     scan.points.extend([1.0; 3]);
-    assert!(pack(&scan).wire().len() > MAX_PAYLOAD_BYTES);
+    assert!(pack(&scan).unwrap().wire().len() > MAX_PAYLOAD_BYTES);
     assert!(scan.set_native_capture(&capture).is_err());
     assert_eq!(scan.props, props);
 }
@@ -162,7 +162,7 @@ fn unchanged_legacy_metadata_keeps_the_original_900_pulse_capacity() {
         lidar_chunk_capacity(&scan.props).unwrap(),
         LIDAR_CHUNK_PULSES
     );
-    assert!(pack(&scan).wire().len() <= MAX_PAYLOAD_BYTES);
+    assert!(pack(&scan).unwrap().wire().len() <= MAX_PAYLOAD_BYTES);
 }
 
 #[test]

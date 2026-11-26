@@ -186,21 +186,9 @@ where
 /// with the same canonical datapod name speaks to a Rust server unchanged.
 pub type Env = peerbus::DatapodMsg;
 
-pub fn pack<T>(value: &T) -> Env
-where
-    T: datapod::DataPod + datapod::DataPodValidate,
-    T::Header: datapod::LeWireHeader,
-{
-    Env::from_datapod(value)
-}
-
-pub fn unpack<T>(type_hash: u64, wire: &[u8]) -> Result<T, WireError>
-where
-    T: DataPodDecode + datapod::DataPodValidate,
-    T::Header: datapod::LeWireHeader,
-{
-    Env::new(type_hash, wire.to_vec()).to_datapod::<T>()
-}
+pub use agentio::envelope::{
+    AnswerPacked, CallPacked, Message, QueryPacked, RecvPacked, SendPacked, ServePacked, Unpack, pack, unpack,
+};
 
 #[cfg(test)]
 mod tests {

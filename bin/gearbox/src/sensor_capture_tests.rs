@@ -118,7 +118,7 @@ fn the_longest_capture_still_fits_every_chunk_and_old_readers_see_the_same_sweep
     let old = sweep_chunks(&plain, plain_capacity, 1.0e9 + 0.123, u64::MAX, pulses);
     let mut covered = 0;
     for chunk in &chunks {
-        let env = pack(chunk);
+        let env = pack(chunk).unwrap();
         assert!(env.wire().len() <= MAX_PAYLOAD_BYTES);
         let read: LidarScan = unpack(env.type_hash(), env.wire()).unwrap();
         assert_eq!(read.native_capture().unwrap().as_ref(), Some(&capture));
@@ -133,7 +133,7 @@ fn the_longest_capture_still_fits_every_chunk_and_old_readers_see_the_same_sweep
     assert_eq!(points(&chunks), points(&old));
     let hits = |chunks: &[LidarScan]| chunks.iter().map(|c| c.hits).sum::<u32>();
     assert_eq!(hits(&chunks), hits(&old));
-    assert_eq!(pack(&old[0]).type_hash(), pack(&chunks[0]).type_hash());
+    assert_eq!(pack(&old[0]).unwrap().type_hash(), pack(&chunks[0]).unwrap().type_hash());
 }
 
 #[test]

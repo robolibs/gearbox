@@ -7,7 +7,7 @@ use datapod::schema::SchemaDescriptor;
 use datapod::{Point, Pose, Quaternion};
 use serde_json::{Map, Value, json};
 
-use super::common::{Env, Ping, Props, Status, unpack};
+use super::common::{Env, Message, Ping, Props, Status, pack, unpack};
 use super::draw::{self, DrawEntity, draw_flag, draw_kind, draw_op, draw_style, line_mode, point_style, shape_kind};
 use super::greenhouse::*;
 use super::host::*;
@@ -33,7 +33,7 @@ macro_rules! desc {
                 let v: $ty = unpack(<$ty>::TYPE_HASH, wire).map_err(|e| e.to_string())?;
                 Ok($to(&v))
             },
-            from_json: |v| Ok(super::common::pack(&$from(v)?)),
+            from_json: |v| pack(&$from(v)?).map_err(|e| e.to_string()),
         }
     };
 }
@@ -112,6 +112,11 @@ pub fn env_to_json(env: &Env) -> Result<Value, String> {
     }
     let view = env.dynamic().map_err(|e| e.to_string())?;
     Ok(dynamic_view_json(&view))
+}
+
+/// JSON for one value, as [`env_to_json`] shows its envelope.
+pub fn to_json<T: Message>(value: &T) -> Result<Value, String> {
+    env_to_json(&pack(value).map_err(|e| e.to_string())?)
 }
 
 /// Generic JSON for any registered datapod type, walked by schema alone —
@@ -1211,7 +1216,7 @@ mod lidar_scan_tests {
     #[test]
     fn lidar_scan_survives_wire_and_json() {
         let scan = scan();
-        let wire: LidarScan = pack(&scan).to_datapod().unwrap();
+        let wire: LidarScan = pack(&scan).unwrap().to_datapod().unwrap();
         assert_eq!(wire.ranges, scan.ranges);
         assert_eq!(wire.points()[0], [4.5, 0.0, 0.0]);
         assert!(wire.points()[1][0].is_nan());

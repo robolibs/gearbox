@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use clap::{Args as ClapArgs, Subcommand};
 use gearbox_api::wire::json as wire_json;
 use gearbox_api::{
-    ClaimResponse, ControllerCommand, MachineClient, MachineInfo, MachineState, Props, TwistCmd,
-    code, next_sample, pack,
+    ClaimResponse, ControllerCommand, MachineClient, MachineInfo, MachineState, Props, RecvPacked,
+    TwistCmd, code,
 };
 use serde_json::json;
 
@@ -392,8 +392,8 @@ fn info(ctx: &Ctx, machine: Option<String>) -> Result<()> {
     let p = info.props();
     ctx.emit(
         || {
-            let mut v = wire_json::env_to_json(&pack(&info)).unwrap_or(json!({}));
-            v["session"] = wire_json::env_to_json(&pack(&session)).unwrap_or(json!({}));
+            let mut v = wire_json::to_json(&info).unwrap_or(json!({}));
+            v["session"] = wire_json::to_json(&session).unwrap_or(json!({}));
             v
         },
         || {
@@ -472,7 +472,7 @@ fn state(ctx: &Ctx, machine: Option<String>, watch: bool, rate: f64) -> Result<(
     let period = Duration::from_secs_f64(1.0 / rate.max(0.1));
     let mut last_print = Instant::now() - period;
     loop {
-        let Some(s) = next_sample::<MachineState>(&mut sub, ctx.timeout)? else {
+        let Some(s) = sub.recv_packed::<MachineState>(ctx.timeout)? else {
             return Err(CliError::timeout(format!(
                 "no state from machine `{machine_id}` within {:.1}s",
                 ctx.timeout.as_secs_f64()
@@ -485,7 +485,7 @@ fn state(ctx: &Ctx, machine: Option<String>, watch: bool, rate: f64) -> Result<(
         if ctx.json {
             println!(
                 "{}",
-                serde_json::to_string(&wire_json::env_to_json(&pack(&s)).unwrap_or(json!({})))
+                serde_json::to_string(&wire_json::to_json(&s).unwrap_or(json!({})))
                     .unwrap_or_default()
             );
         } else {
@@ -567,7 +567,7 @@ type StateFeed = Option<gearbox_api::peerbus::Subscriber<gearbox_api::Env>>;
 fn newest_state(feed: &mut StateFeed, last: &mut Option<MachineState>) {
     if let Some(sub) = feed.as_mut() {
         let mut wait = Duration::from_millis(5);
-        while let Ok(Some(s)) = next_sample::<MachineState>(sub, wait) {
+        while let Ok(Some(s)) = sub.recv_packed::<MachineState>(wait) {
             *last = Some(s);
             wait = Duration::ZERO;
         }
@@ -1057,7 +1057,7 @@ fn drive(ctx: &Ctx, machine: Option<String>, speed: f64, yaw: f64, take: bool) -
             break;
         }
         if let Some(sub) = sub.as_mut()
-            && let Ok(Some(s)) = next_sample::<MachineState>(sub, Duration::from_millis(5))
+            && let Ok(Some(s)) = sub.recv_packed::<MachineState>(Duration::from_millis(5))
         {
             let p = s.position();
             eprint!(
@@ -1151,7 +1151,7 @@ fn links(ctx: &Ctx, machine: Option<String>, flat: bool) -> Result<()> {
                 "derived": derived,
                 "links": records
                     .iter()
-                    .filter_map(|r| wire_json::env_to_json(&pack(r)).ok())
+                    .filter_map(|r| wire_json::to_json(r).ok())
                     .collect::<Vec<_>>(),
             })
         },
@@ -1272,7 +1272,7 @@ fn tf(
         if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        let tf = match next_sample::<gearbox_api::Tf>(&mut sub, Duration::from_millis(200)) {
+        let tf = match sub.recv_packed::<gearbox_api::Tf>(Duration::from_millis(200)) {
             Ok(Some(tf)) => tf,
             Ok(None) => {
                 if seen == 0 && started.elapsed() > ctx.timeout {
@@ -1325,7 +1325,7 @@ fn tools(ctx: &Ctx, cmd: ToolsCmd) -> Result<()> {
                     json!(
                         records
                             .iter()
-                            .filter_map(|r| wire_json::env_to_json(&pack(r)).ok())
+                            .filter_map(|r| wire_json::to_json(r).ok())
                             .collect::<Vec<_>>()
                     )
                 },
@@ -1630,7 +1630,7 @@ fn set_tyre_pressure(ctx: &Ctx, machine: Option<String>, scope: &str, bar: f64, 
     let client = ctx.client()?;
     let mc = client.machine(&machine_id);
     let mut sub = mc.state()?;
-    let state = next_sample::<MachineState>(&mut sub, ctx.timeout)?
+    let state = sub.recv_packed::<MachineState>(ctx.timeout)?
         .ok_or_else(|| CliError::timeout("no tyre telemetry before pressure edit"))?;
     let tyres = from_props(&state.props()).map_err(CliError::usage)?;
     let links = targets(&tyres, scope, bar).map_err(CliError::usage)?;
@@ -1652,7 +1652,7 @@ fn set_tyre_pressure(ctx: &Ctx, machine: Option<String>, scope: &str, bar: f64, 
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(CliError::timeout("pressure request queued but accepted targets were not confirmed")); }
-        let Some(state) = next_sample::<MachineState>(&mut sub, remaining)? else {
+        let Some(state) = sub.recv_packed::<MachineState>(remaining)? else {
             return Err(CliError::timeout("pressure request queued but accepted targets were not confirmed"));
         };
         let readings = from_props(&state.props()).map_err(CliError::error)?;

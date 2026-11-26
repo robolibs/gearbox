@@ -74,7 +74,7 @@ fn wire_operations_have_frozen_discriminants_and_distinct_identities() {
         ],
         std::array::from_fn::<_, 17, _>(|i| i as u32)
     );
-    let legacy = pack(&DrawEntity::clear("mapping"));
+    let legacy = pack(&DrawEntity::clear("mapping")).unwrap();
     let req = request(CAPABILITIES).pack_checked().unwrap();
     let ans = reply().pack_checked().unwrap();
     assert_ne!(legacy.type_hash(), req.type_hash());

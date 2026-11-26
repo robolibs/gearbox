@@ -1376,7 +1376,7 @@ continuation, and these CPU/parity passes are not new-renderer acceptance.
 At that earlier 60-case checkpoint no companion topics were registered. Envelope
 validation does not replace typed operation decoding, descriptor/store checks,
 quotas, generation checks or identity authorization. The data lane must use checked
-wire decoding rather than relying only on legacy `serve_req`.
+wire decoding rather than relying only on the generic `serve_packed`.
 No new native scene was launched because no new renderer exists yet; Phases 3–13
 and full Phase 2 acceptance remain pending.
 

@@ -159,7 +159,7 @@ mod tests {
             assert!(b.label_list().iter().all(String::is_empty));
             b.labels.clear();
             b.flags &= !flag::LABELS;
-            assert_eq!(gearbox_api::pack(&a).wire(), gearbox_api::pack(&b).wire());
+            assert_eq!(gearbox_api::pack(&a).unwrap().wire(), gearbox_api::pack(&b).unwrap().wire());
         }
     }
 
@@ -182,7 +182,7 @@ mod tests {
             assert!(b.label_list().iter().all(String::is_empty));
             b.labels.clear();
             b.flags &= !flag::LABELS;
-            assert_eq!(gearbox_api::pack(&a).wire(), gearbox_api::pack(&b).wire());
+            assert_eq!(gearbox_api::pack(&a).unwrap().wire(), gearbox_api::pack(&b).unwrap().wire());
         }
     }
 }

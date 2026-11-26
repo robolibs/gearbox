@@ -12,7 +12,7 @@ use gearbox_api::wire::draw_data::lidar::{Completion, LidarAssembler, LidarLimit
 use gearbox_api::wire::{draw::rgba, draw_data::*, draw_widgets::Place};
 use gearbox_api::{
     Client, DataPipelineConfig, DataUpload, DataUploadPage, DrawDataWriter, DrawEntity as E,
-    IdentitySource, LidarScan, clock_op, colormap, draw_style, next_sample, registry, topics,
+    IdentitySource, LidarScan, RecvPacked, clock_op, colormap, draw_style, registry, topics,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -358,7 +358,7 @@ fn main() -> Result<()> {
             }
             last_drive = Instant::now();
         }
-        let Some(chunk) = next_sample::<LidarScan>(&mut sensor, Duration::from_millis(50))? else {
+        let Some(chunk) = sensor.recv_packed::<LidarScan>(Duration::from_millis(50))? else {
             continue;
         };
         if debug {

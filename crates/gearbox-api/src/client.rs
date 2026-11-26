@@ -3,11 +3,10 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agentio::{Agent, DirectoryMode, IdentitySource};
 use datapod::robot::Odom;
-use datapod::{DataPod, DataPodDecode, DataPodValidate, LeWireHeader};
 use peerbus::{EndpointId, ReqClient, Subscriber};
 
 use crate::topics::{self, machine_topic};
@@ -79,31 +78,13 @@ impl Client {
         self.agent.did_key().unwrap_or_default()
     }
 
-    fn call<Req, Res>(&self, topic: &str, req: &Req) -> agentio::Result<Res>
-    where
-        Req: DataPod + DataPodValidate + 'static,
-        Req::Header: LeWireHeader,
-        Res: DataPodDecode + DataPodValidate + 'static,
-        Res::Header: LeWireHeader,
-    {
+    fn call<Req: Message, Res: Message>(&self, topic: &str, req: &Req) -> agentio::Result<Res> {
         let mut client: ReqClient<Env, Env> = resolve_retry(|| self.agent.req_client(topic))?;
-        call_with(&mut client, req)
+        client.call_packed(req)
     }
 
-    fn query<Que, Ans>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>>
-    where
-        Que: DataPod + DataPodValidate + 'static,
-        Que::Header: LeWireHeader,
-        Ans: DataPodDecode + DataPodValidate + 'static,
-        Ans::Header: LeWireHeader,
-    {
-        let mut client = resolve_retry(|| self.agent.que_client::<Env, Env>(topic))?;
-        let mut answers = client.send(&pack(que))?;
-        let mut out = Vec::new();
-        while let Some(ans) = answers.next()? {
-            out.push(unpack::<Ans>(ans.header().type_hash, ans.payload()).map_err(wire_err)?);
-        }
-        Ok(out)
+    fn query<Que: Message, Ans: Message>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>> {
+        resolve_retry(|| self.agent.que_client::<Env, Env>(topic))?.query_packed(que)
     }
 
     fn subscribe(&self, topic: &str) -> agentio::Result<Subscriber<Env>> {
@@ -113,26 +94,14 @@ impl Client {
     // The host's own topics, dialled on the host itself: no topic need be
     // resolved through its directory to reach the one who serves it.
 
-    fn call_host<Req, Res>(&self, topic: &str, req: &Req) -> agentio::Result<Res>
-    where
-        Req: DataPod + DataPodValidate + 'static,
-        Req::Header: LeWireHeader,
-        Res: DataPodDecode + DataPodValidate + 'static,
-        Res::Header: LeWireHeader,
-    {
+    fn call_host<Req: Message, Res: Message>(&self, topic: &str, req: &Req) -> agentio::Result<Res> {
         match self.host {
             Some(host) => self.call_direct(host, topic, req),
             None => self.call(topic, req),
         }
     }
 
-    fn query_host<Que, Ans>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>>
-    where
-        Que: DataPod + DataPodValidate + 'static,
-        Que::Header: LeWireHeader,
-        Ans: DataPodDecode + DataPodValidate + 'static,
-        Ans::Header: LeWireHeader,
-    {
+    fn query_host<Que: Message, Ans: Message>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>> {
         match self.host {
             Some(host) => self.query_direct(host, topic, que),
             None => self.query(topic, que),
@@ -149,42 +118,19 @@ impl Client {
     /// Dial `peer` directly and call, skipping directory resolution — works
     /// even when the host that owns `peer`'s directory is unreachable, as
     /// long as `peer` itself answers.
-    fn call_direct<Req, Res>(
-        &self,
-        peer: EndpointId,
-        topic: &str,
-        req: &Req,
-    ) -> agentio::Result<Res>
-    where
-        Req: DataPod + DataPodValidate + 'static,
-        Req::Header: LeWireHeader,
-        Res: DataPodDecode + DataPodValidate + 'static,
-        Res::Header: LeWireHeader,
-    {
+    fn call_direct<Req: Message, Res: Message>(&self, peer: EndpointId, topic: &str, req: &Req) -> agentio::Result<Res> {
         let mut client: ReqClient<Env, Env> =
             resolve_retry(|| self.agent.by_id(peer)?.req_client(topic))?;
-        call_with(&mut client, req)
+        client.call_packed(req)
     }
 
-    fn query_direct<Que, Ans>(
+    fn query_direct<Que: Message, Ans: Message>(
         &self,
         peer: EndpointId,
         topic: &str,
         que: &Que,
-    ) -> agentio::Result<Vec<Ans>>
-    where
-        Que: DataPod + DataPodValidate + 'static,
-        Que::Header: LeWireHeader,
-        Ans: DataPodDecode + DataPodValidate + 'static,
-        Ans::Header: LeWireHeader,
-    {
-        let mut client = resolve_retry(|| self.agent.by_id(peer)?.que_client::<Env, Env>(topic))?;
-        let mut answers = client.send(&pack(que))?;
-        let mut out = Vec::new();
-        while let Some(ans) = answers.next()? {
-            out.push(unpack::<Ans>(ans.header().type_hash, ans.payload()).map_err(wire_err)?);
-        }
-        Ok(out)
+    ) -> agentio::Result<Vec<Ans>> {
+        resolve_retry(|| self.agent.by_id(peer)?.que_client::<Env, Env>(topic))?.query_packed(que)
     }
 
     fn subscribe_direct(&self, peer: EndpointId, topic: &str) -> agentio::Result<Subscriber<Env>> {
@@ -422,26 +368,14 @@ impl MachineClient<'_> {
         machine_topic(&self.machine_id, leaf)
     }
 
-    fn call<Req, Res>(&self, topic: &str, req: &Req) -> agentio::Result<Res>
-    where
-        Req: DataPod + DataPodValidate + 'static,
-        Req::Header: LeWireHeader,
-        Res: DataPodDecode + DataPodValidate + 'static,
-        Res::Header: LeWireHeader,
-    {
+    fn call<Req: Message, Res: Message>(&self, topic: &str, req: &Req) -> agentio::Result<Res> {
         match self.direct_peer {
             Some(peer) => self.client.call_direct(peer, topic, req),
             None => self.client.call(topic, req),
         }
     }
 
-    fn query<Que, Ans>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>>
-    where
-        Que: DataPod + DataPodValidate + 'static,
-        Que::Header: LeWireHeader,
-        Ans: DataPodDecode + DataPodValidate + 'static,
-        Ans::Header: LeWireHeader,
-    {
+    fn query<Que: Message, Ans: Message>(&self, topic: &str, que: &Que) -> agentio::Result<Vec<Ans>> {
         match self.direct_peer {
             Some(peer) => self.client.query_direct(peer, topic, que),
             None => self.client.query(topic, que),
@@ -495,7 +429,7 @@ impl MachineClient<'_> {
             });
         }
         let client = self.cmd_vel.as_mut().expect("cached above");
-        call_with(client, command)
+        client.call_packed(command)
     }
 
     pub fn command(&self, cmd: &ControllerCommand) -> agentio::Result<Status> {
@@ -594,7 +528,7 @@ impl MachineClient<'_> {
         sub: &mut Subscriber<Env>,
         timeout: Duration,
     ) -> agentio::Result<Option<Odom>> {
-        next_sample::<Odom>(sub, timeout)
+        sub.recv_packed(timeout)
     }
 }
 
@@ -617,45 +551,6 @@ fn resolve_retry<T>(mut f: impl FnMut() -> agentio::Result<T>) -> agentio::Resul
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-        }
-    }
-}
-
-fn call_with<Req, Res>(client: &mut ReqClient<Env, Env>, req: &Req) -> agentio::Result<Res>
-where
-    Req: DataPod + DataPodValidate + 'static,
-    Req::Header: LeWireHeader,
-    Res: DataPodDecode + DataPodValidate + 'static,
-    Res::Header: LeWireHeader,
-{
-    let res = client.call(&pack(req))?;
-    unpack::<Res>(res.header().type_hash, res.payload()).map_err(wire_err)
-}
-
-fn wire_err(err: datapod::WireError) -> agentio::Error {
-    agentio::Error::Format(err.to_string())
-}
-
-/// Poll an envelope subscriber until a sample arrives or the timeout
-/// passes, decoding it as `T`.
-pub fn next_sample<T>(sub: &mut Subscriber<Env>, timeout: Duration) -> agentio::Result<Option<T>>
-where
-    T: DataPodDecode + DataPodValidate + 'static,
-    T::Header: LeWireHeader,
-{
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match sub.recv_timeout(remaining) {
-            Ok(Some(sample)) => {
-                return Ok(Some(
-                    unpack::<T>(sample.header().type_hash, sample.payload()).map_err(wire_err)?,
-                ));
-            }
-            Ok(None) => return Ok(None),
-            // A slow reader skips the samples it missed and carries on.
-            Err(peerbus::Error::Lagged { .. }) => continue,
-            Err(err) => return Err(err.into()),
         }
     }
 }

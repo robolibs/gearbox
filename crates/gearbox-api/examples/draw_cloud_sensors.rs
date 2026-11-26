@@ -6,7 +6,7 @@ use gearbox_api::peerbus::Subscriber;
 use gearbox_api::wire::draw_data::*;
 use gearbox_api::{
     CAMERA_COLOR, CameraFrame, Client, DataPipelineConfig, DataUpload, DataUploadPage,
-    DrawDataClient, Env, IdentitySource, clock_op, next_sample, registry,
+    DrawDataClient, Env, IdentitySource, RecvPacked, clock_op, registry,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -54,7 +54,7 @@ fn camera_image(sub: &mut Subscriber<Env>, after: u32) -> Result<(u32, Vec<u8>)>
     let mut pixels = vec![0; 160 * 120 * 4];
     let mut rows = [false; 120];
     while Instant::now() < until {
-        let Some(frame) = next_sample::<CameraFrame>(sub, Duration::from_secs(2))? else {
+        let Some(frame) = sub.recv_packed::<CameraFrame>(Duration::from_secs(2))? else {
             continue;
         };
         if frame.channel != CAMERA_COLOR || frame.sample <= after {

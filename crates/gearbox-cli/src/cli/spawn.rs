@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use clap::{Args as ClapArgs, Subcommand};
-use gearbox_api::{UsdLoad, category, object_kind};
+use gearbox_api::{RecvPacked, UsdLoad, category, object_kind};
 use serde::{Deserialize, Serialize};
 use gearbox_api::tyres::{SavedTyrePressure, SavedTyres, validate_saved};
 use serde_json::json;
@@ -305,7 +305,7 @@ pub fn save_machine(ctx: &Ctx, file: &str, machine: Option<String>) -> Result<()
     }
     let mc = client.machine(&machine_id);
     let mut sub = mc.state()?;
-    let state = gearbox_api::next_sample::<gearbox_api::MachineState>(&mut sub, ctx.timeout)?
+    let state = sub.recv_packed::<gearbox_api::MachineState>(ctx.timeout)?
         .ok_or_else(|| CliError::timeout("no pressure state to save"))?;
     let readings = gearbox_api::tyres::from_props(&state.props()).map_err(CliError::error)?;
     if readings.is_empty() { return Err(CliError::unsupported("machine has no registered pressure tyres")); }
@@ -407,7 +407,7 @@ fn verify_restored_tyres(ctx: &Ctx, machine: &str, expected: &SavedTyres) -> Res
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(CliError::timeout("loaded machine did not confirm saved tyre state")); }
-        let Some(state) = gearbox_api::next_sample::<gearbox_api::MachineState>(&mut sub, remaining)? else {
+        let Some(state) = sub.recv_packed::<gearbox_api::MachineState>(remaining)? else {
             return Err(CliError::timeout("loaded machine did not confirm saved tyre state"));
         };
         let Ok(tyres) = gearbox_api::tyres::from_props(&state.props()) else { continue };
@@ -431,7 +431,7 @@ fn load_saved_machine(ctx: &Ctx, id: &str, request: &UsdLoad, expected: &SavedTy
         if remaining.is_zero() {
             return Err(CliError::timeout(format!("saved machine `{id}` did not load")));
         }
-        if let Some(event) = gearbox_api::next_sample::<gearbox_api::SceneEvent>(&mut events, remaining.min(Duration::from_millis(200)))?
+        if let Some(event) = events.recv_packed::<gearbox_api::SceneEvent>(remaining.min(Duration::from_millis(200)))?
             && event.kind == gearbox_api::event_kind::MACHINE_REJECTED
             && event.props().get("id").as_deref() == Some(id)
         {

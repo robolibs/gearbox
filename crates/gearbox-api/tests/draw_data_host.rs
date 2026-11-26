@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 
 use gearbox_api::agentio::{Agent, DirectoryMode, ExchangeKind};
 use gearbox_api::fake::FakeHost;
-use gearbox_api::host::{serve_req, shm_limits};
+use gearbox_api::host::shm_limits;
 use gearbox_api::peerbus::EndpointId;
-use gearbox_api::wire::{Env, draw_data::*, pack};
+use gearbox_api::wire::{Env, ServePacked, draw_data::*, pack};
 use gearbox_api::{
     Client, DataLane, DrawDataError, DrawEntity, HostBus, HostConfig, IdentitySource, Status,
     topics,
@@ -200,7 +200,7 @@ fn malformed_packets_wrong_routes_and_stale_epochs_receive_explicit_errors() {
     let host = FakeHost::start("data-invalid-host", &[]).unwrap();
     let c = client(host.endpoint_id);
     let epoch = c.draw_data_capabilities().unwrap().host_epoch;
-    for env in [pack(&DrawEntity::clear("")), Env::new(0, vec![0; 100])] {
+    for env in [pack(&DrawEntity::clear("")).unwrap(), Env::new(0, vec![0; 100])] {
         let reply = raw(&c, host.endpoint_id, topics::DRAW_DATA, &env);
         assert_eq!(reply.code, data_code::INVALID);
         assert!(reply.message.len() <= 512);
@@ -247,7 +247,7 @@ fn malformed_packets_wrong_routes_and_stale_epochs_receive_explicit_errors() {
     );
     req.flags = 1;
     assert_eq!(
-        raw(&c, host.endpoint_id, topics::DRAW_DATA_LIST, &pack(&req)).code,
+        raw(&c, host.endpoint_id, topics::DRAW_DATA_LIST, &pack(&req).unwrap()).code,
         data_code::INVALID
     );
     assert_eq!(c.draw_data_capabilities().unwrap().host_epoch, epoch);
@@ -297,7 +297,7 @@ fn old_host_returns_unsupported_without_silently_converting_data_to_legacy() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut received = 0;
     while !caller.is_finished() && Instant::now() < deadline {
-        received += serve_req(&mut legacy, |_: DrawEntity| Status::ok());
+        received += legacy.serve_packed(|_: DrawEntity| Status::ok()).unwrap();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(caller.is_finished());

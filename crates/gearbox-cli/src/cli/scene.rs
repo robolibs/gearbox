@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use clap::{Args as ClapArgs, Subcommand};
 use gearbox_api::wire::json as wire_json;
 use gearbox_api::{
-    ClockCommand, MachineState, SceneEvent, UsdLoad, category, clear_scope, clock_op, event_kind,
-    next_sample, object_kind, pack,
+    ClockCommand, MachineState, RecvPacked, SceneEvent, Unpack, UsdLoad, category, clear_scope,
+    clock_op, event_kind, object_kind, pack,
 };
 use serde_json::json;
 
@@ -192,14 +192,8 @@ fn world_span(text: &str, day_s: f64) -> Result<f64> {
 fn clock(ctx: &Ctx, op: u32, steps: u32, value: f64) -> Result<()> {
     let client = ctx.client()?;
     let state = client
-        .call_env(
-            gearbox_api::topics::SCENE_CLOCK,
-            &pack(&ClockCommand { op, steps, value }),
-        )
-        .and_then(|env| {
-            gearbox_api::unpack::<gearbox_api::ClockState>(env.type_hash(), env.wire())
-                .map_err(|e| agentio::Error::Format(e.to_string()))
-        })?;
+        .call_env(gearbox_api::topics::SCENE_CLOCK, &pack(&ClockCommand { op, steps, value })?)?
+        .unpack::<gearbox_api::ClockState>()?;
     let name = clock_op::name(op);
     ctx.done(
         name,
@@ -252,7 +246,7 @@ fn list(ctx: &Ctx, kind: Option<String>) -> Result<()> {
             json!(
                 objects
                     .iter()
-                    .filter_map(|o| wire_json::env_to_json(&pack(o)).ok())
+                    .filter_map(|o| wire_json::to_json(o).ok())
                     .collect::<Vec<_>>()
             )
         },
@@ -289,7 +283,7 @@ fn pose(ctx: &Ctx, id: &str, watch: bool) -> Result<()> {
         let mc = client.machine(id);
         let mut sub = mc.state()?;
         loop {
-            let Some(s) = next_sample::<MachineState>(&mut sub, ctx.timeout)? else {
+            let Some(s) = sub.recv_packed::<MachineState>(ctx.timeout)? else {
                 return Err(CliError::timeout(format!("no state from machine `{id}`")));
             };
             let p = s.position();
@@ -363,7 +357,7 @@ fn events(ctx: &Ctx, kind: Option<String>, count: Option<usize>) -> Result<()> {
     let mut seen = 0usize;
     let started = Instant::now();
     loop {
-        let Some(ev) = next_sample::<SceneEvent>(&mut sub, Duration::from_secs(1))? else {
+        let Some(ev) = sub.recv_packed::<SceneEvent>(Duration::from_secs(1))? else {
             if count.is_none()
                 && ctx.timeout.as_secs_f64() > 0.0
                 && started.elapsed() > Duration::from_secs(3600)
@@ -378,7 +372,7 @@ fn events(ctx: &Ctx, kind: Option<String>, count: Option<usize>) -> Result<()> {
         if ctx.json {
             println!(
                 "{}",
-                serde_json::to_string(&wire_json::env_to_json(&pack(&ev)).unwrap_or(json!({})))
+                serde_json::to_string(&wire_json::to_json(&ev).unwrap_or(json!({})))
                     .unwrap_or_default()
             );
         } else {
@@ -458,10 +452,10 @@ fn tree(ctx: &Ctx) -> Result<()> {
             json!({
                 "machines": machine_links.iter().map(|(machine_id, links)| json!({
                     "machine_id": machine_id,
-                    "links": links.iter().filter_map(|r| wire_json::env_to_json(&pack(r)).ok()).collect::<Vec<_>>(),
+                    "links": links.iter().filter_map(|r| wire_json::to_json(r).ok()).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
                 "objects": objects.iter().filter(|o| o.kind != object_kind::MACHINE)
-                    .filter_map(|o| wire_json::env_to_json(&pack(o)).ok()).collect::<Vec<_>>(),
+                    .filter_map(|o| wire_json::to_json(o).ok()).collect::<Vec<_>>(),
             })
         },
         || {

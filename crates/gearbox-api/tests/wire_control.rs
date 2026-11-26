@@ -17,7 +17,7 @@ fn control_messages_round_trip() {
         feedforward: vec![0.1, f64::NAN],
         names: names_to_bytes(&["shoulder", "slide:transX"]),
     };
-    let env = pack(&command);
+    let env = pack(&command).unwrap();
     let back: JointCommand = unpack(env.type_hash(), env.wire()).unwrap();
     assert_eq!((back.session, back.epoch, back.sequence, back.generation, back.validity_ms), (3, 9, 41, 2, 250));
     assert_eq!(back.max_effort, 12.5);
@@ -40,7 +40,7 @@ fn control_messages_round_trip() {
         target: vec![0.3],
         names: names_to_bytes(&["shoulder"]),
     };
-    let env = pack(&state);
+    let env = pack(&state).unwrap();
     let back: JointState = unpack(env.type_hash(), env.wire()).unwrap();
     assert_eq!((back.generation, back.tick, back.valid), (2, 77, 1));
     assert!(back.measured_effort[0].is_nan());
@@ -56,18 +56,18 @@ fn control_messages_round_trip() {
         children: names_to_bytes(&["tool_tip"]),
         props: Props::from_pairs(&[("convention", "right_handed_z_up")]).into_bytes(),
     };
-    let env = pack(&tf);
+    let env = pack(&tf).unwrap();
     let back: Tf = unpack(env.type_hash(), env.wire()).unwrap();
     assert_eq!((back.parents(), back.children()), (vec!["base_link".to_string()], vec!["tool_tip".to_string()]));
     assert_eq!(back.props().get("convention").as_deref(), Some("right_handed_z_up"));
 
     let request = ControlRequest { session: 3, generation: 2, epoch: 0, op: control_op::ACQUIRE, resume: 0, names: names_to_bytes(&["shoulder"]) };
-    let env = pack(&request);
+    let env = pack(&request).unwrap();
     let back: ControlRequest = unpack(env.type_hash(), env.wire()).unwrap();
     assert_eq!(names_from_bytes(&back.names), vec!["shoulder".to_string()]);
 
     let ack = JointCommandAck { sequence: 41, generation: 2, tick: 78, status: command_status::REJECTED, code: code::UNSUPPORTED, message: b"unknown joint mode 9".to_vec() };
-    let env = pack(&ack);
+    let env = pack(&ack).unwrap();
     let back: JointCommandAck = unpack(env.type_hash(), env.wire()).unwrap();
     assert_eq!((back.status, back.code, back.message()), (command_status::REJECTED, code::UNSUPPORTED, "unknown joint mode 9".to_string()));
 }

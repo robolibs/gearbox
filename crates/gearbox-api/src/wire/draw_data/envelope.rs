@@ -199,7 +199,7 @@ impl DataRequest {
 
     pub fn pack_checked(&self) -> Result<Env, String> {
         self.validate()?;
-        let env = pack(self);
+        let env = pack(self).map_err(|e| e.to_string())?;
         if env.wire().len() > MAX_PAYLOAD_BYTES {
             return Err("packed data request exceeds host payload limit".into());
         }
@@ -223,7 +223,7 @@ impl DataRequest {
         {
             return Err("request section exceeds byte limit".into());
         }
-        if pack(&value).wire() != wire {
+        if pack(&value).map_err(|e| e.to_string())?.wire() != wire {
             return Err("noncanonical data request encoding".into());
         }
         Ok(value)
@@ -314,7 +314,7 @@ impl DataReply {
 
     pub fn pack_checked(&self) -> Result<Env, String> {
         self.validate()?;
-        let env = pack(self);
+        let env = pack(self).map_err(|e| e.to_string())?;
         if env.wire().len() > MAX_PAYLOAD_BYTES {
             return Err("packed reply exceeds host payload limit".into());
         }
@@ -327,7 +327,7 @@ impl DataReply {
         }
         let value: Self = unpack(type_hash, wire).map_err(|e| e.to_string())?;
         value.validate()?;
-        if pack(&value).wire() != wire {
+        if pack(&value).map_err(|e| e.to_string())?.wire() != wire {
             return Err("noncanonical data reply encoding".into());
         }
         Ok(value)
