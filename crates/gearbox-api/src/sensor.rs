@@ -14,6 +14,11 @@ const LINK: &str = "sensor.link";
 const RATE_HZ: &str = "sensor.rate_hz";
 const TYPES: &str = "sensor.types";
 const BURST: &str = "sensor.burst";
+const FRAME: &str = "sensor.frame";
+const PARENT: &str = "sensor.parent";
+const CHILDREN: &str = "sensor.children";
+const MOUNT: &str = "sensor.mount";
+const TF: &str = "sensor.tf";
 
 /// Samples' worth of messages a stream's queue holds.
 const SAMPLES_QUEUED: usize = 4;
@@ -33,6 +38,47 @@ pub struct SensorAdvert {
     pub burst: u32,
     /// Kind-specific settings (`width`, `hfov_rad`, ...).
     pub specs: Vec<(String, String)>,
+    /// The sensor's place in its machine's `tf` tree.
+    pub frame: Option<SensorFrame>,
+}
+
+/// A sensor's frame in its machine's `/machines/<machine>/tf` tree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SensorFrame {
+    /// The sensor's frame name in `tf`.
+    pub name: String,
+    /// The frame it hangs from.
+    pub parent: String,
+    /// The frames hanging from it.
+    pub children: Vec<String>,
+    /// Its pose in the parent: x, y, z, then qw, qx, qy, qz.
+    pub mount: [f64; 7],
+    /// Whether the edge from its parent moves (`dynamic`) or not (`static`).
+    pub dynamic: bool,
+}
+
+impl SensorFrame {
+    fn meta(&self) -> [(&'static str, String); 5] {
+        let mount: Vec<String> = self.mount.iter().map(f64::to_string).collect();
+        [
+            (FRAME, self.name.clone()),
+            (PARENT, self.parent.clone()),
+            (CHILDREN, self.children.join(",")),
+            (MOUNT, mount.join(" ")),
+            (TF, if self.dynamic { "dynamic" } else { "static" }.to_string()),
+        ]
+    }
+
+    fn from_entry(entry: &TopicEntry) -> Option<Self> {
+        let mount: Vec<f64> = entry.meta_value(MOUNT)?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+        Some(Self {
+            name: entry.meta_value(FRAME)?.to_string(),
+            parent: entry.meta_value(PARENT)?.to_string(),
+            children: entry.meta_value(CHILDREN)?.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect(),
+            mount: mount.try_into().ok()?,
+            dynamic: entry.meta_value(TF)? == "dynamic",
+        })
+    }
 }
 
 impl SensorAdvert {
@@ -61,6 +107,11 @@ impl SensorAdvert {
         self
     }
 
+    pub fn frame(mut self, frame: SensorFrame) -> Self {
+        self.frame = Some(frame);
+        self
+    }
+
     pub fn spec_value(&self, key: &str) -> Option<&str> {
         self.specs.iter().find(|(known, _)| known == key).map(|(_, value)| value.as_str())
     }
@@ -84,6 +135,9 @@ impl SensorAdvert {
             (BURST.to_string(), self.burst.to_string()),
         ];
         meta.extend(self.specs.iter().map(|(key, value)| (format!("{KEY_PREFIX}{key}"), value.clone())));
+        if let Some(frame) = &self.frame {
+            meta.extend(frame.meta().into_iter().map(|(key, value)| (key.to_string(), value)));
+        }
         meta
     }
 
@@ -118,7 +172,7 @@ impl SensorRecord {
         let mut advert = SensorAdvert::new(kind, 0.0);
         for (key, value) in entry.meta() {
             match key.as_str() {
-                KIND | MACHINE | LINK => {}
+                KIND | MACHINE | LINK | FRAME | PARENT | CHILDREN | MOUNT | TF => {}
                 RATE_HZ => advert.rate_hz = value.parse().unwrap_or(0.0),
                 TYPES => advert.types = value.split(',').filter(|name| !name.is_empty()).map(str::to_string).collect(),
                 BURST => advert.burst = value.parse().unwrap_or(1),
@@ -129,6 +183,7 @@ impl SensorRecord {
                 }
             }
         }
+        advert.frame = SensorFrame::from_entry(entry);
         Some(Self {
             machine: entry.meta_value(MACHINE)?.to_string(),
             link: entry.meta_value(LINK)?.to_string(),

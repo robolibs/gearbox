@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gearbox_api::agentio::Delivery;
 use gearbox_api::{
     CameraFrame, Client, HostBus, HostConfig, IdentitySource, MachineAgent, MachineConfig, Measurement, RecvPacked,
-    SensorAdvert, SensorRecord,
+    SensorAdvert, SensorFrame, SensorRecord,
 };
 
 fn camera(width: u32, burst: u32) -> SensorAdvert {
@@ -13,6 +13,13 @@ fn camera(width: u32, burst: u32) -> SensorAdvert {
         .burst(burst)
         .spec("width", width)
         .spec("height", 720)
+        .frame(SensorFrame {
+            name: "CamFront".to_string(),
+            parent: "bracket".to_string(),
+            children: vec!["CamFront_optical".to_string(), "lens".to_string()],
+            mount: [0.1, -0.025, 0.05, 0.9848077530122081, 0.0, 0.17364817766693033, 0.0],
+            dynamic: false,
+        })
 }
 
 fn listed_when(client: &Client, ready: impl Fn(&[SensorRecord]) -> bool) -> Vec<SensorRecord> {
@@ -45,6 +52,8 @@ fn sensor_streams_describe_themselves_in_the_directory() {
     assert_eq!(record.owner, rover.agent.endpoint_id());
     assert_eq!(record.advert, camera(1280, 480));
     assert_eq!(record.advert.types, ["gearbox.camera_frame.v1", "gearbox.measurement.v1"]);
+    let frame = record.advert.frame.as_ref().expect("sensor frame");
+    assert_eq!((frame.parent.as_str(), frame.children.len(), frame.dynamic), ("bracket", 2, false));
     let qos = record.qos.expect("delivery settings");
     assert_eq!(qos.delivery, Delivery::Reliable);
     assert_eq!(qos.subscriber_queue, 480 * 4);
@@ -78,6 +87,24 @@ fn sensor_queues_hold_a_few_samples_of_their_bursts() {
     assert_eq!(queue(1), 256);
     assert_eq!(queue(146), 584);
     assert_eq!(queue(100_000), 1 << 16);
+}
+
+#[test]
+fn frame_metadata_names_the_tf_edge() {
+    let frame = SensorFrame {
+        name: "imu_link".to_string(),
+        parent: "boom".to_string(),
+        children: Vec::new(),
+        mount: [0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0],
+        dynamic: true,
+    };
+    let meta = SensorAdvert::new("imu", 100.0).frame(frame).meta("rover", "imu_link");
+    let value = |key: &str| meta.iter().find(|(known, _)| known == key).map(|(_, value)| value.as_str());
+    assert_eq!(value("sensor.frame"), Some("imu_link"));
+    assert_eq!(value("sensor.parent"), Some("boom"));
+    assert_eq!(value("sensor.children"), Some(""));
+    assert_eq!(value("sensor.mount"), Some("0 0 0.1 1 0 0 0"));
+    assert_eq!(value("sensor.tf"), Some("dynamic"));
 }
 
 #[test]
