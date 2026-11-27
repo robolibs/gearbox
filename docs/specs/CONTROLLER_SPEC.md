@@ -705,6 +705,14 @@ manifest. The record's metadata holds:
   - radar: field of view, range and `frequency_ghz`;
   - distance, touch and radio links: `variant`, plus rays, aperture, channel
     and range where they apply.
+- The sensor's place in the machine's `tf` tree, as `tf` names it:
+  - `sensor.frame`: its frame name;
+  - `sensor.parent`: the frame it hangs from;
+  - `sensor.children`: the comma-separated frames hanging from it;
+  - `sensor.mount`: its pose in the parent as `x y z qw qx qy qz`, in `tf`'s
+    right-handed Z-up convention (the rest pose when the edge is dynamic);
+  - `sensor.tf`: `static` or `dynamic`, as the edge from its parent is in
+    `tf`'s `edges` prop.
 
 The record also advertises reliable delivery with a subscriber queue holding
 four samples' messages (at least 256, at most 65536). A subscriber that sets

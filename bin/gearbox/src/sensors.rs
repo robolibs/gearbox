@@ -43,6 +43,7 @@ use molla_storage::{Buffer, BufferUsage};
 use usd_bevy::UsdPrimRef;
 
 use crate::controller::{ControllerInventory, MachineAgentKeys};
+use crate::joint_control::api::sensor_frame;
 use crate::prim_index::PrimIndex;
 use crate::links::{LinkSpec, LinkTree, SensorKind, SensorSpec};
 use crate::sensor_radio::RadioLink;
@@ -901,7 +902,13 @@ pub(crate) fn run_machine_sensors(
                     // subscribers attach to shared memory instead of falling
                     // back permanently to remote QUIC streams.
                     for mount in &rig.mounts {
-                        let _ = agent.advertise_sensor(&mount.name, &sensor_advert(&mount.resolved.spec));
+                        let mut advert = sensor_advert(&mount.resolved.spec);
+                        let prim = machine.links.links.get(mount.resolved.link).map(|link| link.prim_path.as_str());
+                        let frame = machine.model.as_deref().zip(prim).and_then(|(model, prim)| sensor_frame(model, prim));
+                        if let Some(frame) = frame {
+                            advert = advert.frame(frame);
+                        }
+                        let _ = agent.advertise_sensor(&mount.name, &advert);
                     }
                     info!(
                         "gearbox-sensors: `{}` samples {} sensor link(s) on scene revision {revision}, built in {:.0} ms",

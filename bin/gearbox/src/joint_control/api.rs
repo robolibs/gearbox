@@ -7,13 +7,13 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 use gearbox_api::{
-    ControlRequest, ControlResponse, GearboxBus, JointCommandAck, JointCommand, JointState, Props, Tf, code, command_status,
-    control_op, joint_mode, names_from_bytes, names_to_bytes,
+    ControlRequest, ControlResponse, GearboxBus, JointCommandAck, JointCommand, JointState, Props, SensorFrame, Tf, code,
+    command_status, control_op, joint_mode, names_from_bytes, names_to_bytes,
 };
 
 use super::{Batch, Effective, Grant, Setpoint, Validity};
 use crate::controller::{ControllerInventory, MachineAgentKeys, MachineInstanceSpec};
-use crate::machine_model::{DofToken, MachineDescription, RigidTransform, manifest};
+use crate::machine_model::{DofToken, MachineDescription, RigidTransform, TreeEdge, manifest};
 use crate::physics::PhysicsWorld;
 
 /// Direct leases by machine id and the session that holds them.
@@ -261,6 +261,14 @@ pub fn body_poses(
 
 /// Every reporting-tree edge as a parent-relative transform.
 pub fn tf_edges(model: &MachineDescription, bodies: &[Option<RigidTransform>]) -> Vec<(String, String, RigidTransform)> {
+    tagged_tf_edges(model, bodies).into_iter().map(|(parent, child, pose, _)| (parent, child, pose)).collect()
+}
+
+/// [`tf_edges`] with whether each edge is dynamic.
+pub fn tagged_tf_edges(
+    model: &MachineDescription,
+    bodies: &[Option<RigidTransform>],
+) -> Vec<(String, String, RigidTransform, bool)> {
     let world = |frame: usize| {
         let (body, pose) = model.frame_in_body(frame)?;
         Some(bodies.get(body).copied().flatten()?.mul(&pose))
@@ -270,9 +278,37 @@ pub fn tf_edges(model: &MachineDescription, bodies: &[Option<RigidTransform>]) -
         .iter()
         .filter_map(|edge| {
             let (parent, child) = (world(edge.parent)?, world(edge.child)?);
-            Some((model.frames[edge.parent].name.clone(), model.frames[edge.child].name.clone(), parent.inverse().mul(&child)))
+            let (parent_name, child_name) = (model.frames[edge.parent].name.clone(), model.frames[edge.child].name.clone());
+            Some((parent_name, child_name, parent.inverse().mul(&child), edge_dynamic(model, edge)))
         })
         .collect()
+}
+
+/// Whether a reporting-tree edge moves: a joint with degrees of freedom.
+pub fn edge_dynamic(model: &MachineDescription, edge: &TreeEdge) -> bool {
+    edge.joint.is_some_and(|joint| !model.joints[joint].dofs.is_empty())
+}
+
+/// A sensor prim's frame as `tf` names and places it: its parent, its
+/// children, and its pose in the parent, at rest when the edge is dynamic.
+pub fn sensor_frame(model: &MachineDescription, prim_path: &str) -> Option<SensorFrame> {
+    let index = model.frame_index(prim_path)?;
+    let edge = model.tree.iter().find(|edge| edge.child == index)?;
+    let pose = match (model.frame_in_body(edge.parent)?, model.frame_in_body(index)?) {
+        ((parent_body, parent), (child_body, child)) if parent_body == child_body => parent.inverse().mul(&child),
+        ((parent_body, parent), (child_body, child)) => {
+            let rest = |body: usize, pose: RigidTransform| model.bodies[body].initial_pose.mul(&pose);
+            rest(parent_body, parent).inverse().mul(&rest(child_body, child))
+        }
+    };
+    let q = if pose.rotation.w < 0.0 { -pose.rotation } else { pose.rotation };
+    Some(SensorFrame {
+        name: model.frames[index].name.clone(),
+        parent: model.frames[edge.parent].name.clone(),
+        children: model.tree.iter().filter(|e| e.parent == index).map(|e| model.frames[e.child].name.clone()).collect(),
+        mount: [pose.translation.x, pose.translation.y, pose.translation.z, q.w, q.x, q.y, q.z],
+        dynamic: edge_dynamic(model, edge),
+    })
 }
 
 #[derive(Default)]
@@ -344,21 +380,25 @@ pub fn publish_state(
         agent.publish_joint_state(&state);
 
         let bodies = body_poses(machine, model, &physics, &index);
-        let edges = tf_edges(model, &bodies);
+        let edges = tagged_tf_edges(model, &bodies);
         let mut tf = Tf { generation: model.generation, tick, sim_time_s: physics.simulated_seconds, ..Default::default() };
-        let (mut parent_names, mut child_names) = (Vec::new(), Vec::new());
-        for (parent, child, pose) in edges {
+        let (mut parent_names, mut child_names, mut motions) = (Vec::new(), Vec::new(), Vec::new());
+        for (parent, child, pose, dynamic) in edges {
             tf.translation.extend([pose.translation.x, pose.translation.y, pose.translation.z]);
             let q = if pose.rotation.w < 0.0 { -pose.rotation } else { pose.rotation };
             tf.rotation.extend([q.w, q.x, q.y, q.z]);
             parent_names.push(parent);
             child_names.push(child);
+            motions.push(if dynamic { "dynamic" } else { "static" });
         }
         let root = model.base_frame.and_then(|b| {
             let (body, offset) = model.frame_in_body(b)?;
             Some((model.frames[b].name.clone(), bodies.get(body).copied().flatten()?.mul(&offset)))
         });
-        let mut props = vec![("convention".to_string(), "right_handed_z_up".to_string())];
+        let mut props = vec![
+            ("convention".to_string(), "right_handed_z_up".to_string()),
+            ("edges".to_string(), motions.join(",")),
+        ];
         if let Some((name, pose)) = root {
             props.push(("root".into(), name));
             props.push(("root_translation".into(), format!("{} {} {}", pose.translation.x, pose.translation.y, pose.translation.z)));

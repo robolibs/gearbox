@@ -233,8 +233,11 @@ Supported joint types and their status are in §13.
 - **TF** publishes every edge of the reporting tree, sites included, as a
   parent-relative transform in the right-handed Z-up SI world; its props
   carry `convention` (`right_handed_z_up`), `root`, and the root's world pose
-  as `root_translation` and `root_rotation_wxyz`. Native-verified:
-  `tf_sites_follow_their_moving_bodies`, `real_weedunit_tips_follow_their_tool_bodies`;
+  as `root_translation` and `root_rotation_wxyz`. The `edges` prop lists
+  `static` or `dynamic` for each edge in order: dynamic for a joint with
+  degrees of freedom, static for a fixed joint or a frame on its owner.
+  Native-verified: `tf_sites_follow_their_moving_bodies`,
+  `sensor_frames_and_tf_edges_say_what_moves`, `real_weedunit_tips_follow_their_tool_bodies`;
   Isaac-verified initial site pose and the tool site through motion (`e02_arm`).
 
 ## 8. Joint commands

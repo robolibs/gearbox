@@ -305,6 +305,28 @@ fn tf_sites_follow_their_moving_bodies() {
     assert!((ball.translation - probe.transform_point(DVec3::new(0.0, 0.0, -0.15))).length() < 1e-9, "{ball:?}");
     assert!((tool.translation - ball.translation).length() > 0.05, "two distinct sites");
 }
+
+#[test]
+fn sensor_frames_and_tf_edges_say_what_moves() {
+    use crate::machine_model::RigidTransform;
+    let result = crate::machine_model::compile_file(&fixture("s09_sites.usda"), &CompileOptions::default()).unwrap();
+    let model = &result.machines[0];
+    let camera = super::api::sensor_frame(model, "/weeder/chassis/camera_link").expect("camera frame");
+    assert_eq!((camera.name.as_str(), camera.parent.as_str()), ("camera_link", "chassis"));
+    assert!(camera.children.is_empty() && !camera.dynamic, "{camera:?}");
+    let half = 10f64.to_radians();
+    let expected = [0.8, 0.0, 0.5, half.cos(), 0.0, half.sin(), 0.0];
+    assert!(camera.mount.iter().zip(expected).all(|(got, want)| (got - want).abs() < 1e-6), "{camera:?}");
+
+    let bodies: Vec<Option<RigidTransform>> = model.bodies.iter().map(|b| Some(b.initial_pose)).collect();
+    let edges = super::api::tagged_tf_edges(model, &bodies);
+    let dynamic = |child: &str| edges.iter().find(|(_, c, _, _)| c == child).map(|(_, _, _, moving)| *moving).unwrap();
+    assert!(dynamic("arm") && dynamic("probe"));
+    assert!(!dynamic("camera_link") && !dynamic("tool_tip") && !dynamic("ball_tip"));
+    let (_, _, published, _) = edges.iter().find(|(_, c, _, _)| c == "camera_link").unwrap();
+    assert!((published.translation.x - camera.mount[0]).abs() < 1e-9 && (published.rotation.y - camera.mount[5]).abs() < 1e-9);
+}
+
 #[test]
 fn c21_leases_follow_the_session_and_a_reset_clears_them() {
     c21()
