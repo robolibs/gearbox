@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use agentio::{Agent, DirectoryMode, IdentitySource};
 use datapod::robot::Odom;
-use peerbus::{EndpointId, ReqClient, Subscriber};
+use peerbus::{EndpointId, ReqClient, Subscriber, TopicQos};
 
+use crate::sensor::{SensorRecord, sensor_records};
 use crate::topics::{self, machine_topic};
 use crate::wire::*;
 
@@ -169,6 +170,13 @@ impl Client {
 
     pub fn resolve_topic(&self, topic: &str) -> agentio::Result<agentio::TopicEntry> {
         resolve_retry(|| self.agent.resolve_topic(topic))
+    }
+
+    /// Sensor streams the directory lists, of one machine or of all, read
+    /// after a resync with the host.
+    pub fn sensors(&self, machine: Option<&str>) -> Vec<SensorRecord> {
+        let _ = self.agent.reconcile_now();
+        sensor_records(self.agent.directory(), machine)
     }
 
     pub fn path_diagnostics(
@@ -456,6 +464,27 @@ impl MachineClient<'_> {
 
     pub fn odom(&self) -> agentio::Result<Subscriber<Env>> {
         self.subscribe(&self.topic(topics::MACHINE_ODOM))
+    }
+
+    /// This machine's sensor streams, as the directory lists them.
+    pub fn sensors(&self) -> Vec<SensorRecord> {
+        let mut records = self.client.sensors(Some(&self.machine_id));
+        if let Some(peer) = self.direct_peer {
+            records.retain(|record| record.owner == peer);
+        }
+        records
+    }
+
+    /// The named sensor link's stream, opened with the delivery settings
+    /// its record advertises.
+    pub fn sensor(&self, link: &str) -> agentio::Result<Subscriber<Env>> {
+        let topic = topics::machine_sensor_topic(&self.machine_id, link);
+        let Some(peer) = self.direct_peer else {
+            return self.client.subscribe(&topic);
+        };
+        let advertised = self.client.agent.directory().lookup(&topic).and_then(|entry| entry.qos());
+        let qos = advertised.map_or_else(TopicQos::default, Into::into);
+        resolve_retry(|| self.client.agent.by_id(peer)?.subscribe_with_qos::<Env>(&topic, qos))
     }
 
     /// Hang `slave` on one of this machine's hitches.

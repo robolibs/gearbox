@@ -5,12 +5,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use agentio::{Agent, DirectoryMode, IdentitySource, Registered, Trust};
+use agentio::{Agent, DirectoryMode, HostOptions, IdentitySource, Registered, Trust};
 use datapod::robot::{Gnss, Imu, Twist, TurnRadius, WheelEncoders};
-use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer};
+use peerbus::{AnsServer, EndpointId, Publisher, ReqReplyToken, ReqServer, TopicQos};
 
+use crate::sensor::SensorAdvert;
 use crate::topics::{self, machine_sensor_topic, machine_topic};
 use crate::wire::*;
+
+/// One sensor link's stream and what its record advertises.
+struct SensorStream {
+    publisher: Registered<Publisher<Env>>,
+    /// Delivery the topic was first hosted with, which peerbus keeps.
+    qos: TopicQos,
+    advert: Option<SensorAdvert>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ControllerDesc {
@@ -300,8 +309,9 @@ pub struct MachineAgent {
     lane: Arc<MachineLane>,
     links: Registered<AnsServer<Env, Env>>,
     tf_pub: Registered<Publisher<Env>>,
-    /// Simulated sensor streams by link name, registered on first publish.
-    sensor_pubs: HashMap<String, Registered<Publisher<Env>>>,
+    /// Simulated sensor streams by link name, registered when advertised
+    /// or on first publish.
+    sensor_pubs: HashMap<String, SensorStream>,
     attach: Registered<ReqServer<Env, Env>>,
     detach: Registered<ReqServer<Env, Env>>,
     tools_q: Registered<AnsServer<Env, Env>>,
@@ -647,9 +657,38 @@ impl MachineAgent {
         if !self.sensor_pubs.contains_key(link) {
             let topic = machine_sensor_topic(&self.config.machine_id, link);
             let publisher = self.agent.publish(&topic).ok()?;
-            self.sensor_pubs.insert(link.to_string(), publisher);
+            let stream = SensorStream { publisher, qos: TopicQos::default(), advert: None };
+            self.sensor_pubs.insert(link.to_string(), stream);
         }
-        self.sensor_pubs.get_mut(link)
+        self.sensor_pubs.get_mut(link).map(|stream| &mut stream.publisher)
+    }
+
+    /// Hosts the named sensor link's stream with `advert` in its signed
+    /// directory record and queue room for its bursts; a changed advert
+    /// re-hosts it with the delivery settings it was first hosted with.
+    /// `false` when the record was refused and the stream runs without it.
+    pub fn advertise_sensor(&mut self, link: &str, advert: &SensorAdvert) -> bool {
+        if self.sensor_advert(link) == Some(advert) {
+            return true;
+        }
+        let topic = machine_sensor_topic(&self.config.machine_id, link);
+        let qos = self.sensor_pubs.remove(link).map_or_else(|| advert.qos(), |stream| stream.qos);
+        let options = advert.host_options(&self.config.machine_id, link, qos);
+        let (publisher, advert) = match self.agent.publish_with(&topic, &options) {
+            Ok(publisher) => (publisher, Some(advert.clone())),
+            Err(_) => match self.agent.publish_with(&topic, &HostOptions::new().qos(qos)) {
+                Ok(publisher) => (publisher, None),
+                Err(_) => return false,
+            },
+        };
+        let advertised = advert.is_some();
+        self.sensor_pubs.insert(link.to_string(), SensorStream { publisher, qos, advert });
+        advertised
+    }
+
+    /// What the named sensor link's record advertises.
+    pub fn sensor_advert(&self, link: &str) -> Option<&SensorAdvert> {
+        self.sensor_pubs.get(link)?.advert.as_ref()
     }
 
     /// Whether anyone subscribes to the named sensor link's topic right now.

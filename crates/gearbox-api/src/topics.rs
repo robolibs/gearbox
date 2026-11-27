@@ -71,6 +71,9 @@ pub const MACHINE_CONTROL: &str = "control";
 /// Stream: measured and commanded joint state, once per rendered frame after its physics steps.
 pub const MACHINE_JOINT_STATE: &str = "joint_state";
 
+/// Prefix every machine agent's topics lie under.
+pub const MACHINES: &str = "/machines";
+
 /// Topics hosted by a machine's own agent, unique per machine so the
 /// host directory holds one owner per topic.
 pub fn machine_topic(machine_id: &str, leaf: &str) -> String {

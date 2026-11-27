@@ -12,6 +12,7 @@ pub mod fake;
 pub mod host;
 pub mod machine;
 pub mod registry;
+pub mod sensor;
 pub mod topics;
 pub mod view;
 pub mod wire;
@@ -33,6 +34,7 @@ pub use machine::{
     ControllerDesc, LinkDesc, MachineAgent, MachineConfig, MachineLane, ToolDesc, link_records_for,
 };
 pub use peerbus;
+pub use sensor::{SensorAdvert, SensorRecord, sensor_records};
 pub use view::{ViewPlace, set_home_place, set_view_place, view_place};
 pub use wire::*;
 pub mod tyres;
