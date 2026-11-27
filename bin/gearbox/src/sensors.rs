@@ -22,8 +22,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use gearbox_api::datapod::robot::Imu;
 use gearbox_api::datapod::{Acceleration, Quaternion, Velocity};
 use gearbox_api::{
-    CAMERA_COLOR, CAMERA_DEPTH, CAMERA_SEMANTIC, CameraFrame, GearboxBus, LidarScan, Props,
-    measurement_kind,
+    CAMERA_COLOR, CAMERA_DEPTH, CAMERA_SEMANTIC, CameraFrame, GearboxBus, LIDAR_CHUNK_PULSES,
+    LidarScan, Measurement, Props, SensorAdvert, measurement_kind,
 };
 use molla_compute::{AdapterInfo, Engine};
 use molla_core::BodyId as MollaBodyId;
@@ -565,6 +565,78 @@ fn camera_chunks_with_props(
     delivered
 }
 
+/// Pulses per LiDAR semantic label chunk.
+const SEM_CHUNK_PULSES: usize = 4096;
+
+/// What a sensor link's stream record says about it: its kind, the types
+/// the stream carries, about how many messages one sample sends, and the
+/// settings a subscriber reads them with.
+pub fn sensor_advert(spec: &SensorSpec) -> SensorAdvert {
+    let advert = SensorAdvert::new(spec.kind.as_str(), f64::from(spec.rate_hz));
+    match spec.kind {
+        SensorKind::Imu => advert.carries::<Imu>(),
+        SensorKind::Camera => {
+            let channels: Vec<&str> = [(spec.color, "color"), (spec.depth, "depth"), (spec.semantic, "semantic")]
+                .into_iter()
+                .filter_map(|(on, name)| on.then_some(name))
+                .collect();
+            let bands = spec.height.div_ceil(CameraFrame::chunk_rows(spec.width));
+            let mut advert = advert
+                .burst(bands * channels.len() as u32 + u32::from(spec.recognition))
+                .spec("width", spec.width)
+                .spec("height", spec.height)
+                .spec("vfov_rad", spec.vfov)
+                .spec("range_m", spec.range_m)
+                .spec("render", spec.render.as_str())
+                .spec("channels", channels.join(","));
+            if !channels.is_empty() {
+                advert = advert.carries::<CameraFrame>();
+            }
+            if spec.recognition {
+                advert = advert.carries::<Measurement>().spec("recognition", true);
+            }
+            advert
+        }
+        SensorKind::Lidar => {
+            let pulses = spec.columns as usize * spec.rows as usize;
+            let mut chunks = pulses.div_ceil(LIDAR_CHUNK_PULSES);
+            let mut advert = advert
+                .carries::<LidarScan>()
+                .spec("columns", spec.columns)
+                .spec("rows", spec.rows)
+                .spec("hfov_rad", spec.hfov)
+                .spec("vfov_rad", spec.vfov)
+                .spec("range_m", spec.range_m);
+            if spec.semantic {
+                chunks += pulses.div_ceil(SEM_CHUNK_PULSES);
+                advert = advert.carries::<Measurement>().spec("semantic", true);
+            }
+            advert.burst(chunks as u32)
+        }
+        SensorKind::Radar => advert
+            .carries::<Measurement>()
+            .spec("hfov_rad", spec.hfov)
+            .spec("vfov_rad", spec.vfov)
+            .spec("range_m", spec.range_m)
+            .spec("min_range_m", spec.min_range_m)
+            .spec("frequency_ghz", spec.frequency_ghz),
+        SensorKind::Distance => advert
+            .carries::<Measurement>()
+            .spec("variant", spec.variant.as_str())
+            .spec("rays", spec.rays)
+            .spec("aperture_rad", spec.aperture)
+            .spec("range_m", spec.range_m),
+        SensorKind::Touch => advert.carries::<Measurement>().spec("variant", spec.variant.as_str()),
+        SensorKind::Receiver | SensorKind::Emitter => advert
+            .carries::<Measurement>()
+            .spec("variant", spec.variant.as_str())
+            .spec("channel", spec.channel)
+            .spec("aperture_rad", spec.aperture)
+            .spec("range_m", spec.range_m),
+        _ => advert.carries::<Measurement>(),
+    }
+}
+
 /// Compact newline-separated label table (`id=label`) for only the objects
 /// actually observed in a semantic camera frame or LiDAR sweep.
 fn compact_semantic_labels(observed: &HashSet<u32>, labels: &[String]) -> String {
@@ -824,12 +896,12 @@ pub(crate) fn run_machine_sensors(
                 Ok(mut rig) => {
                     rig.model = Some(model.clone());
                     rig.machine = machine.id.clone();
-                    // Register every sensor topic's SHM publisher as soon as the
+                    // Host every sensor topic with its record as soon as the
                     // rig builds (even while the clock is paused) so local
                     // subscribers attach to shared memory instead of falling
                     // back permanently to remote QUIC streams.
                     for mount in &rig.mounts {
-                        let _ = agent.sensor_subscribed(&mount.name);
+                        let _ = agent.advertise_sensor(&mount.name, &sensor_advert(&mount.resolved.spec));
                     }
                     info!(
                         "gearbox-sensors: `{}` samples {} sensor link(s) on scene revision {revision}, built in {:.0} ms",
@@ -2718,7 +2790,6 @@ impl Rig {
                             delivered &= sink(&mount.name, SensorReading::Lidar(&wire));
                         }
                         if want_semantic && !sem_ids.is_empty() {
-                            const SEM_CHUNK_PULSES: usize = 4096;
                             let labels = compact_semantic_labels(&observed, &objects.labels);
                             for (chunk, ids) in sem_ids.chunks(SEM_CHUNK_PULSES).enumerate() {
                                 let offset = chunk * SEM_CHUNK_PULSES;
@@ -3040,6 +3111,39 @@ mod tests {
     use super::*;
     use crate::physics::backend::{BodyDesc, ColliderDesc, DVec3, JointDesc, JointKind, Pose, Shape};
     use crate::physics::molla::MollaBackend;
+
+    #[test]
+    fn sensor_adverts_count_each_samples_messages() {
+        let camera = SensorSpec {
+            width: 1280,
+            height: 720,
+            semantic: true,
+            recognition: true,
+            ..SensorSpec::defaults(SensorKind::Camera, false)
+        };
+        let advert = sensor_advert(&camera);
+        // 240 three-row bands per channel, plus one recognition reading.
+        assert_eq!(advert.burst, 3 * 240 + 1);
+        assert_eq!(advert.types, ["gearbox.camera_frame.v1", "gearbox.measurement.v1"]);
+        assert_eq!(advert.spec_value("channels"), Some("color,depth,semantic"));
+        assert_eq!(advert.spec_value("render"), Some("optimized"));
+
+        let lidar = SensorSpec {
+            columns: 2048,
+            rows: 64,
+            semantic: true,
+            ..SensorSpec::defaults(SensorKind::Lidar, false)
+        };
+        let advert = sensor_advert(&lidar);
+        // 131072 pulses: 146 range chunks and 32 label chunks.
+        assert_eq!(advert.burst, 146 + 32);
+        assert_eq!(advert.spec_value("columns"), Some("2048"));
+
+        let imu = sensor_advert(&SensorSpec::defaults(SensorKind::Imu, false));
+        assert_eq!((imu.burst, imu.types.as_slice()), (1, ["datapod.imu.v1".to_string()].as_slice()));
+        let gyro = sensor_advert(&SensorSpec::defaults(SensorKind::Gyro, false));
+        assert_eq!(gyro.types, ["gearbox.measurement.v1"]);
+    }
 
     #[test]
     fn sim_to_ros_permutes_axes_like_odom() {

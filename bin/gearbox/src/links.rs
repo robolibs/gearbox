@@ -263,6 +263,21 @@ impl SensorVariant {
             _ => return None,
         })
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Laser => "laser",
+            Self::InfraRed => "infra_red",
+            Self::Sonar => "sonar",
+            Self::Bumper => "bumper",
+            Self::Force => "force",
+            Self::Force3d => "force3d",
+            Self::Radio => "radio",
+            Self::Infrared => "infrared",
+            Self::Serial => "serial",
+        }
+    }
 }
 
 /// A simulated sensor sampled by the Molla GPU sensors on the link's frame:
@@ -408,6 +423,14 @@ impl CameraRender {
             "full" => Self::Full,
             _ => return None,
         })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Geometry => "geometry",
+            Self::Optimized => "optimized",
+            Self::Full => "full",
+        }
     }
 
     /// Whether Bevy renders the colour channel.

@@ -690,6 +690,30 @@ machine tf` print both; `GEARBOX_TF_OVERLAY` (`frames`,
 Authoring is in M§13. Each sensor link streams on `sensors/<link name>` at
 its own simulated-time rate.
 
+Each stream's signed directory record describes its sensor, so any agentio
+client finds sensors from the directory alone, without the machine's
+manifest. The record's metadata holds:
+
+- `sensor.kind`, `sensor.machine`, `sensor.link` and `sensor.rate_hz`.
+- `sensor.types`: the comma-separated datapod names the stream carries.
+- `sensor.burst`: about how many messages one sample sends.
+- Kind-specific settings:
+  - camera: `width`, `height`, `vfov_rad`, `range_m`, `render`, `channels`
+    and `recognition`;
+  - LiDAR: `columns`, `rows`, `hfov_rad`, `vfov_rad`, `range_m` and
+    `semantic`;
+  - radar: field of view, range and `frequency_ghz`;
+  - distance, touch and radio links: `variant`, plus rays, aperture, channel
+    and range where they apply.
+
+The record also advertises reliable delivery with a subscriber queue holding
+four samples' messages (at least 256, at most 65536). A subscriber that sets
+no QoS opens with room for every band or chunk of a sample. A topic keeps the
+queue it was first hosted with until its machine agent is recreated.
+
+`Client::sensors` and `MachineClient::sensors` list the records.
+`MachineClient::sensor` subscribes with the advertised settings.
+
 - `imu`: `datapod.imu.v1`: specific force and angular velocity in the link
   frame, and the link's orientation in the same world frame as `odom`.
 - `lidar`: `gearbox.lidar_scan.v1`: a row-major sweep of ranges and
