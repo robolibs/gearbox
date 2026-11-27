@@ -283,6 +283,7 @@ fn peer_list_and_sub_on_a_prefix_lists_its_children() {
     assert!(topics.contains(&"/machines/oxbo/state"), "{out}");
     assert!(topics.contains(&"/machines/oxbo/odom"), "{out}");
     assert!(topics.iter().all(|t| t.starts_with("/machines/oxbo/")), "{out}");
+    assert!(v.as_array().unwrap().iter().all(|row| row["meta"].is_object()), "{out}");
 
     let (code, out, err) = env.gearbox(&["peer", "sub", "/machines/oxbo", "--json"]);
     assert_eq!(code, 0, "{err}");

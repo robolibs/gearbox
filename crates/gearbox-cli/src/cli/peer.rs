@@ -188,6 +188,7 @@ fn print_topics(ctx: &Ctx, entries: &[TopicEntry]) {
                     .map(|entry| json!({
                         "topic": entry.topic(),
                         "mode": exchange_label(entry.exchange()),
+                        "meta": entry.meta().iter().map(|(key, value)| (key.clone(), json!(value))).collect::<serde_json::Map<_, _>>(),
                     }))
                     .collect::<Vec<_>>()
             )
