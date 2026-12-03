@@ -1,0 +1,28 @@
+[package]
+name = "molla-arm-demos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sharpa_hand"
+path = "src/sharpa_hand.rs"
+
+[[bin]]
+name = "franka_arm"
+path = "src/franka_arm.rs"
+
+[[bin]]
+name = "franka_swarm"
+path = "src/franka_swarm.rs"
+
+[dependencies]
+bevy.workspace = true
+usd_bevy.workspace = true
+openusd.workspace = true
+molla-core = { path = "../../vendor/molla/crates/molla-core", features = ["gpu"] }
+molla-math = { path = "../../vendor/molla/crates/molla-math" }
+molla-compute = { path = "../../vendor/molla/crates/molla-compute", features = ["gpu"] }
+molla-geometry = { path = "../../vendor/molla/crates/molla-geometry", features = ["gpu"] }
+molla-sim = { path = "../../vendor/molla/crates/molla-sim", features = ["gpu"] }
+molla-solvers = { path = "../../vendor/molla/crates/molla-solvers", features = ["gpu"] }
