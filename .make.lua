@@ -16,38 +16,8 @@
 
 local make = oslo.make
 
--- `run`/`sim` re-detect the Wayland socket fresh, every launch, instead of trusting
--- whatever WAYLAND_DISPLAY a shell happened to inherit — a compositor restart hands out a
--- fresh randomized socket name, and a long-lived shell keeps the old (now-dead) one
--- exported forever, which would silently fall back to XWayland.
---
--- Deliberately does NOT use the names `BACKEND`/`WAYLAND_DISPLAY`/`DISPLAY` for its own
--- computed values: on at least one machine those names came back `readonly` in the
--- interactive shell, so `unset`/`export` on them silently no-ops and this whole detection
--- block would compute the right answer and then have it thrown away. `_gb_*` names can't
--- collide with anything set before this script runs.
 local function fresh_display_env(cmd)
-  return ([[
-_gb_xdg_runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-_gb_wl=""
-if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -S "$_gb_xdg_runtime/$WAYLAND_DISPLAY" ]; then
-  _gb_wl="$WAYLAND_DISPLAY"
-elif [ -S "$_gb_xdg_runtime/wayland-0" ]; then
-  _gb_wl="wayland-0"
-else
-  _gb_wl=$(ls -t "$_gb_xdg_runtime"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -n1 | xargs -r basename)
-fi
-if [ -n "$_gb_wl" ]; then
-  _gb_backend=wayland
-  export WAYLAND_DISPLAY="$_gb_wl"
-  unset DISPLAY
-else
-  _gb_backend=x11
-  export DISPLAY="${DISPLAY:-:1}"
-  unset WAYLAND_DISPLAY
-fi
-%s
-]]):format(cmd)
+  return "exec python3 scripts/live_display.py " .. cmd
 end
 
 local function need(tool, why)
@@ -69,6 +39,10 @@ make.recipe{
   run = function() sh.cargo("build", "--release") end,
 }
 make.alias("b", "build")
+make.recipe{ name = "build-apple-harvest", desc = "build the orchard harvest showcase",
+             run = function() sh.cargo("build", "--release", "-p", "gearbox-sim", "--example", "apple_harvest") end }
+make.recipe{ name = "test-apple-harvest", desc = "test orchard harvest controller and contact geometry",
+             run = function() sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "apple_harvest") end }
 make.recipe{ name = "build-dev", desc = "debug simulator and command-line client",
              run = function() sh.cargo("build", "-p", "gearbox-sim", "-p", "gearbox-cli") end }
 
@@ -103,6 +77,208 @@ local function gpu(cmd, ...)
   return sh.nixVulkan(cmd, ...)
 end
 
+local ares_assets = "bin/gearbox/examples/mars_greenhouse/assets/generate.lua"
+local ares_example = "./target/release/examples/mars_greenhouse"
+make.recipe{
+  name = "assets-mars-greenhouse",
+  desc = "generate the self-contained Ares greenhouse assets with Oslo Lua",
+  params = {{ "--layout-only", desc = "regenerate only the motion and farming manifest" }},
+  run = function(a)
+    if a.layout_only then sh.oslo(ares_assets, "--layout-only")
+    else sh.oslo(ares_assets) end
+  end,
+}
+make.recipe{
+  name = "test-mars-greenhouse",
+  desc = "validate Ares assets, greenhouse operations and arm motion",
+  run = function()
+    sh.oslo(ares_assets, "--check")
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse")
+  end,
+}
+make.recipe{
+  name = "test-mars-rack",
+  desc = "verify the guarded rack-lift inspection and top-deck harvest",
+  run = function()
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse",
+        "rack_grid", "--", "--nocapture")
+  end,
+}
+make.recipe{
+  name = "test-mars-orthogonal",
+  desc = "test equal-pitch turntables and sliding trolleys on the ceiling and walls",
+  params = {{ "--filter", desc = "override the test name filter" }},
+  run = function(a)
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse",
+        a.filter or "orthogonal", "--", "--nocapture")
+  end,
+}
+make.recipe{
+  name = "test-mars-ik-gpu",
+  desc = "run the Ares seven-axis batched Molla solve on Vulkan",
+  run = function()
+    gpu("cargo", "test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse",
+        "ares_gpu_batch_solves_eight_reversible_arm_targets", "--", "--ignored")
+  end,
+}
+make.recipe{
+  name = "test-mars-sharpa",
+  desc = "check the Sharpa Wave fingertip IK and mounted USD datums",
+  run = function()
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse", "sharpa")
+  end,
+}
+make.recipe{
+  name = "test-mars-rail",
+  desc = "check the authored V-roller fit and installed Ares guide alignment",
+  run = function()
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse",
+             "rail_races_fit_the_authored_rollers_and_dock_plane")
+  end,
+}
+make.recipe{
+  name = "prepare-mars-sharpa",
+  desc = "repack the original Sharpa USDZ with shared-viewer-compatible textures",
+  run = function()
+    sh.bash("bin/gearbox/examples/mars_greenhouse/assets/prepare_sharpa.sh")
+  end,
+}
+make.recipe{
+  name = "fmt-mars-greenhouse",
+  desc = "format only the Ares example Rust source",
+  run = function()
+    sh.rustfmt("--edition", "2024", "--config", "skip_children=true",
+               table.unpack(oslo.fs.glob("bin/gearbox/examples/mars_greenhouse/*.rs")))
+  end,
+}
+make.recipe{
+  name = "build-mars-greenhouse",
+  desc = "build the native Ares greenhouse example",
+  run = function()
+    sh.oslo(ares_assets, "--check")
+    sh.cargo("build", "--release", "-p", "gearbox-sim", "--example", "mars_greenhouse")
+  end,
+}
+make.recipe{
+  name = "check-mars-greenhouse",
+  desc = "simulate the Ares greenhouse operations headlessly",
+  deps = { "build-mars-greenhouse" },
+  params = {
+    { "--sols", desc = "simulated sols to run" },
+    { "--guarded", desc = "use the live geometric planning guard" },
+  },
+  run = function(a)
+    local args = {"--check", "--sols", tostring(a.sols or 3)}
+    if a.guarded then args[#args + 1] = "--guarded" end
+    sh[ares_example](table.unpack(args))
+  end,
+}
+make.recipe{
+  name = "build-ares-gearbox",
+  desc = "build the shared Gearbox simulator and check the Ares asset kit",
+  run = function()
+    sh.oslo(ares_assets, "--check")
+    sh.cargo("build", "--release", "-p", "gearbox-sim", "--bin", "gearbox")
+  end,
+}
+make.recipe{
+  name = "test-ares-gearbox",
+  desc = "test Ares launch and viewport integration in the shared Gearbox binary",
+  run = function()
+    sh.cargo("test", "--release", "-p", "gearbox-sim", "--bin", "gearbox", "ares_")
+  end,
+}
+make.recipe{
+  name = "run-mars-greenhouse",
+  desc = "open the Ares greenhouse in Gearbox's shared viewport",
+  deps = { "build-ares-gearbox" },
+  run = function()
+    sh.oslo("bin/gearbox/examples/mars_greenhouse/launch.lua")
+  end,
+}
+make.recipe{
+  name = "capture-mars-greenhouse",
+  desc = "render one native Vulkan frame of the Ares example without a window",
+  deps = { "build-mars-greenhouse" },
+  params = {
+    { "--output", desc = "PNG path, defaults to target/ares/overview.png" },
+    { "--shot", desc = "camera: overview, inside, aisle, hands, detail, rack, grid" },
+    { "--at", desc = "seconds into the arm operations" },
+    { "--guarded", desc = "use the live geometric planning guard" },
+    { "--event", desc = "wait for handoff, harvest, repair, wall, ladder, rack, grid, grid-turn, or control-hold" },
+  },
+  run = function(a)
+    local args = { "--capture", a.output or "target/ares/overview.png", "--shot", a.shot or "overview",
+                   "--at", tostring(a.at or 10) }
+    if a.guarded then args[#args + 1] = "--guarded" end
+    if a.event then
+      args[#args + 1] = "--event"
+      args[#args + 1] = a.event
+    end
+    gpu(ares_example, table.unpack(args))
+  end,
+}
+make.recipe{
+  name = "render-mars-usd",
+  desc = "open and render an authored Ares USD through Gearbox's USD pipeline",
+  deps = { "build-mars-greenhouse" },
+  params = {
+    { "--asset", desc = "assembly, habitat, interior, service, arm, carriage, rail, or hand" },
+    { "--output", desc = "PNG path, defaults to target/ares/usd-ASSET.png" },
+  },
+  run = function(a)
+    local asset = a.asset or "assembly"
+    gpu(ares_example, "--asset", asset, "--capture", a.output or ("target/ares/usd-" .. asset .. ".png"))
+  end,
+}
+
+make.recipe{
+  name = "render-mars-review",
+  desc = "render the greenhouse, crop bays, and Sharpa hand after one USD check",
+  deps = { "build-mars-greenhouse" },
+  run = function()
+    for _, shot in ipairs({
+      {"interior", "ares-dense-interior"},
+      {"assembly", "ares-clear-glazing"},
+      {"hand", "ares-sharpa-hand"},
+    }) do
+      gpu(ares_example, "--asset", shot[1], "--capture", "target/ares/" .. shot[2] .. ".png")
+    end
+  end,
+}
+
+make.recipe{
+  name = "check-apple-fleet",
+  desc = "run orchard GPU IK and harvest telemetry without rendering",
+  deps = { "build-apple-harvest" },
+  params = {{ "--seconds", desc = "simulation length in seconds" }},
+  run = function(a)
+    gpu("./target/release/examples/apple_harvest", "--headless-demo-check",
+        "--seconds", tostring(a.seconds or 120))
+  end,
+}
+
+make.recipe{
+  name = "record-apple-harvest",
+  desc = "record the orchard showcase or a short flyover preview at 1080p30",
+  deps = { "build-apple-harvest" },
+  params = {
+    { "--output", desc = "output MP4 (defaults to ~/Videos/gearbox/apple_suction_demo.mp4)" },
+    { "--seconds", desc = "run a shorter preview instead of the full 120 seconds" },
+    { "--fleet-preview", desc = "show only the orchard pullback", type = "bool" },
+  },
+  run = function(a)
+    local args = { "--record-headless" }
+    if a.output then args[#args + 1] = a.output end
+    if a.seconds then
+      args[#args + 1] = "--seconds"
+      args[#args + 1] = tostring(a.seconds)
+    end
+    if a.fleet_preview then args[#args + 1] = "--fleet-preview" end
+    gpu("./target/release/examples/apple_harvest", table.unpack(args))
+  end,
+}
+
 make.recipe{
   name = "run",
   desc = "launch the simulator through the CLI (fresh Wayland detection; nixVulkan off NixOS)",
@@ -110,7 +286,7 @@ make.recipe{
   deps = { "build" },
   run = function(a)
     sh.sh("-c", fresh_display_env(
-      ("env WINIT_UNIX_BACKEND=$_gb_backend %starget/release/gearbox run %s"):format(VULKAN, forwarded_args(a))))
+      ("%starget/release/gearbox run %s"):format(VULKAN, forwarded_args(a))))
   end,
 }
 make.alias("r", "run")
@@ -122,7 +298,7 @@ make.recipe{
   deps = { "build" },
   run = function(a)
     sh.sh("-c", fresh_display_env(
-      ("env WINIT_UNIX_BACKEND=$_gb_backend %starget/release/gearbox launch %s"):format(VULKAN, forwarded_args(a))))
+      ("%starget/release/gearbox launch %s"):format(VULKAN, forwarded_args(a))))
   end,
 }
 
@@ -138,6 +314,13 @@ make.recipe{
 
 make.recipe{ name = "test", desc = "run all tests",
              run = function() sh.cargo("test", "--all-targets") end }
+make.recipe{ name = "test-field-reset", desc = "test clearing worked soil and tyre-track state without changing field layout",
+             run = function() sh.cargo("test", "-p", "gearbox-fields", "reset::tests") end }
+make.recipe{ name = "test-field-reset-gpu", desc = "verify worked-ground and wheel-map clearing on Vulkan",
+             run = function() gpu("cargo", "test", "-p", "gearbox-fields", "gpu_reset_zeroes", "--", "--ignored", "--nocapture") end }
+make.recipe{ name = "test-field-reset-live", desc = "harrow a real field and capture scoped and full clear results in an offscreen instance",
+             deps = { "build", "bird-nest-machine-geometry" },
+             run = function() gpu("python3", "tests/field_clear_live.py") end }
 make.alias("t", "test")
 make.recipe{ name = "test-shaders", desc = "compile custom WESL shader variants and validate the generated WGSL",
              run = function() sh.cargo("test", "-p", "gearbox-sim", "--test", "shaders", "--", "--nocapture") end }
@@ -931,6 +1114,198 @@ make.recipe{
     end
     assert(#failed == 0, "robot contract: failed gates: " .. table.concat(failed, ", "))
   end,
+}
+
+make.recipe{
+  name = "bird-recording",
+  desc = "one-command launch of the complete nest and bird sequence with recording countdown",
+  params = { { "--args", desc = "--countdown=10 --instance=bird-nest-demo --output=PATH" } },
+  deps = { "build", "bird-nest-machine-geometry", "bird-motion-deps" },
+  run = function(a)
+    sh.sh("-c", fresh_display_env(VULKAN .. "python3 -u scripts/control/record_birds.py " .. forwarded_args(a)))
+  end,
+}
+
+make.recipe{
+  name = "bird-split-smoke",
+  desc = "record a short headless Gearbox and Rerun split-screen MP4",
+  params = { { "--args", desc = "--output=PATH --viewer-env=PATH" } },
+  deps = { "build", "bird-nest-machine-geometry" },
+  run = function(a)
+    gpu("sh", "-c", "python3 -u scripts/control/record_split_smoke.py " .. forwarded_args(a))
+  end,
+}
+
+make.recipe{
+  name = "bird-cinema",
+  desc = "record the headless nest lift and bird takeoff film",
+  params = { { "--args", desc = "--full for the whole uncut run; --output=PATH --viewer-env=PATH" } },
+  deps = { "build", "bird-nest-machine-geometry", "bird-motion-deps" },
+  run = function(a)
+    gpu("sh", "-c", "python3 -u scripts/control/record_bird_cinema.py " .. forwarded_args(a))
+  end,
+}
+
+make.recipe{
+  name = "test-gearbox-client",
+  desc = "test Python client machine discovery and bounded transport retries",
+  run = function()
+    sh.python3("-m", "unittest", "discover", "-s", "tests", "-p", "test_gearbox_client.py", "-v")
+  end,
+}
+
+make.recipe{
+  name = "test-bird-recording",
+  desc = "check the recording launcher and demo integration helpers",
+  deps = { "test-gearbox-client" },
+  run = function()
+    sh.bash("-n", "scripts/record-birds.sh")
+    sh.python3("-m", "unittest", "discover", "-s", "tests", "-p", "test_live_display.py", "-v")
+    sh.python3("-m", "unittest", "discover", "-s", "tests", "-p", "test_bird_recording.py", "-v")
+  end,
+}
+
+make.recipe{
+  name = "lapwing-rebuild",
+  desc = "build and render the replacement feathered, skinned USD bird from scratch",
+  params = { { "--preview", desc = "all or hero-only", default = "all" } },
+  run = function(a)
+    local pwd = oslo.sys.pwd()
+    sh.flatpak("run", "--filesystem=" .. pwd, "org.blender.Blender", "--background", "--factory-startup",
+      "--python-exit-code", "1", "--python", pwd .. "/scripts/assets/lapwing_rebuild.py", "--", a.preview or "all")
+  end,
+}
+
+make.recipe{
+  name = "lapwing-flock-asset",
+  desc = "package lighter skinned lapwings for background walking, pecking and flight",
+  run = function()
+    local pwd = oslo.sys.pwd()
+    sh.flatpak("run", "--filesystem=" .. pwd, "org.blender.Blender", "--background", "--factory-startup",
+      "--python-exit-code", "1", "--python", pwd .. "/scripts/assets/lapwing_flock_lod.py")
+  end,
+}
+
+make.recipe{
+  name = "preview-field-birds-live",
+  desc = "capture two USD animation poses in the existing bird demo instance",
+  params = { { "--args", desc = "--instance=bird-nest-demo --output=PATH" } },
+  run = function(a) sh.sh("-c", "python3 scripts/control/preview_field_bird.py " .. forwarded_args(a)) end,
+}
+
+make.recipe{
+  name = "bird-field-demo",
+  desc = "nest protection followed by animated moving-bird ondrive MPC avoidance",
+  params = { { "--args", desc = "--instance=bird-nest-demo --connect=URL --output=PATH" } },
+  run = function(a) sh.sh("-c", "python3 scripts/control/bird_field_demo.py " .. forwarded_args(a)) end,
+}
+
+make.recipe{
+  name = "test-bird-mpc",
+  desc = "test timed bird motion, footprint safety and the actual ondrive MPC binding",
+  run = function() sh.python3("-m", "unittest", "discover", "-s", "tests", "-p", "test_bird_mpc.py", "-v") end,
+}
+
+make.recipe{
+  name = "test-bird-flock-live",
+  desc = "verify a twenty-four-bird take with native flight poses and offscreen camera captures",
+  params = { { "--args", desc = "--birds-only for flock; --headland-only for desktop cadence replay" } },
+  deps = { "build", "bird-nest-machine-geometry", "bird-motion-deps" },
+  run = function(a)
+    gpu("sh", "-c", "python3 -u tests/bird_flock_live.py " .. forwarded_args(a))
+  end,
+}
+
+make.recipe{
+  name = "field-bird-asset",
+  desc = "build the replacement feathered lapwing USD, rig and pose renders",
+  run = function()
+    sh.oslo("make", "lapwing-rebuild")
+    sh.oslo("make", "lapwing-flock-asset")
+  end,
+}
+
+make.recipe{
+  name = "bird-motion-deps",
+  desc = "build the sibling ondrive MPC Python extension",
+  run = function()
+    sh.cargo("build", "--manifest-path", "../ondrive/Cargo.toml", "--lib", "--release", "--features", "python")
+    sh.mkdir("-p", "target/bird-nest/python")
+    sh.cp("../ondrive/target/release/libondrive.so", "target/bird-nest/python/ondrive.abi3.so")
+  end,
+}
+
+make.recipe{
+  name = "test-field-bird-asset",
+  desc = "validate and render the bird USD animation variants",
+  run = function()
+    local pwd = oslo.sys.pwd()
+    sh.flatpak("run", "--filesystem=" .. pwd, "org.blender.Blender", "--background", "--factory-startup",
+      "--python-exit-code", "1", "--python", pwd .. "/tests/field_bird_asset.py")
+  end,
+}
+
+make.recipe{
+  name = "test-bird-kinematic",
+  desc = "verify animated kinematic bodies follow scene transforms",
+  run = function() sh.cargo("test", "-p", "gearbox-sim", "kinematic::tests", "--", "--nocapture") end,
+}
+
+make.recipe{
+  name = "test-bird-motion",
+  desc = "verify native simulation-time paths and continuous pose handoffs",
+  run = function() sh.cargo("test", "--release", "-p", "gearbox-api", "--lib", "prop_motion_") end,
+}
+
+make.recipe{
+  name = "bird-nest-asset",
+  desc = "generate the nest USD/USDZ with egg-count and arrangement variants",
+  run = function() sh.oslo("scripts/assets/bird_nest.lua") end,
+}
+
+local function bird_nest_check(preview)
+  local pwd = oslo.sys.pwd()
+  local args = { "run", "--filesystem=" .. pwd, "org.blender.Blender", "--background",
+    "--factory-startup", "--python-exit-code", "1", "--python", pwd .. "/tests/bird_nest_asset.py",
+    "--", "--asset", pwd .. "/bin/gearbox/assets/markers/bird_nest.usdz",
+    "--output", pwd .. "/target/bird-nest" }
+  if preview then args[#args + 1] = "--render" end
+  sh.flatpak(table.unpack(args))
+end
+
+make.recipe{
+  name = "test-bird-nest-asset",
+  desc = "validate all 12 nest variants using OpenUSD without starting Gearbox",
+  run = function() bird_nest_check(false) end,
+}
+
+make.recipe{
+  name = "bird-nest-machine-geometry",
+  desc = "extract real wheel, disc and roller collider bounds for the nest controller",
+  run = function()
+    local pwd = oslo.sys.pwd()
+    sh.flatpak("run", "--filesystem=" .. pwd, "org.blender.Blender", "--background", "--factory-startup",
+      "--python-exit-code", "1", "--python", pwd .. "/scripts/assets/bird_nest_geometry.py")
+  end,
+}
+
+make.recipe{
+  name = "test-bird-nest-control",
+  desc = "test camera projection, wheel clearance and stop/lift/pass/lower policy",
+  run = function() sh.python3("-m", "unittest", "discover", "-s", "tests", "-p", "test_bird_nest_control.py", "-v") end,
+}
+
+make.recipe{
+  name = "bird-nest-demo",
+  desc = "run the camera-guided nest demo in an already running Gearbox instance",
+  params = { { "--args", desc = "--instance=bird-nest-demo [--setup-only] [--output=PATH]" } },
+  run = function(a) sh.sh("-c", "python3 scripts/control/bird_nest_avoidance.py " .. forwarded_args(a)) end,
+}
+
+make.recipe{
+  name = "preview-bird-nest-asset",
+  desc = "validate and render the 12 nest variants in offline Blender",
+  run = function() bird_nest_check(true) end,
 }
 
 -- Machine packages to and from Blender (assets/machines/scripts/gearbox_usd), in the Blender flatpak.
