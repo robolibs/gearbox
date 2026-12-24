@@ -14,8 +14,6 @@ members = [
     "bin/gearbox",
     "vendor/bevy_render",
 ]
-# The vendor/molla submodule is its own workspace.
-exclude = ["vendor/molla"]
 
 # Shared metadata. Each member inherits with `version.workspace = true`.
 [workspace.package]

@@ -610,8 +610,8 @@ existing issues in `gearbox-api`, `gearbox-fields` and vendored clouds; the
 `/tmp/gearbox-pressure-controls-clippy.log`.
 No lint suppressions or unrelated source fixes were added to hide those failures.
 
-Molla is the `vendor/molla` submodule (branch `develop`); `gearbox-sim` depends on
-its crates by path. No dependency versions were refreshed. Rapier's
+Molla comes from `https://github.com/bresilla/molla` (branch `main`); `gearbox-sim`
+depends on its crates by git. No dependency versions were refreshed. Rapier's
 `enhanced-determinism` feature must match the shared Parry feature enabled by
 Molla; otherwise Rapier selects incompatible hash-set drain calls.
 
@@ -624,7 +624,7 @@ Molla; otherwise Rapier selects incompatible hash-set drain calls.
 `gearbox.camera_frame.v1` color/depth frames for `camera` links. The exact
 `odom`/`imu` controller telemetry is unchanged and stays on its own topics.
 
-- The Molla crates come from the `vendor/molla` submodule by path, which adds
+- The Molla crates come from the molla git repository's `main` branch, which adds
   `molla-sensors`, `molla-compute` and `molla-storage`.
 - The sensors adopt Bevy's render device through `molla_compute::Engine::from_device`;
   Bevy 0.19.1 and Molla share wgpu 29.0.4, so no second device or copy exists.
