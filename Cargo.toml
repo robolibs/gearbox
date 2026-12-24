@@ -75,6 +75,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "wayland",
     "reflect_auto_register",
     "pbr_light_textures",
+    "bevy_solari",
 ] }
 # peerbus + agentio — the tool API transport. peerbus moves datapod
 # payloads between ed25519 ids over shared memory or QUIC; agentio adds

@@ -75,25 +75,25 @@ impl Daylight {
         let sky_strength = 0.005 + 0.995 * (0.16 * twilight + 0.84 * daylight);
         let blend = |day: Vec3, dusk: Vec3| day.lerp(dusk, warmth);
         let color = |v: Vec3| Color::linear_rgb(v.x, v.y, v.z);
-        let zenith = blend(Vec3::new(0.20, 0.50, 0.85), Vec3::new(0.12, 0.17, 0.34)) * sky_strength;
+        let zenith = blend(Vec3::new(0.055, 0.22, 0.78), Vec3::new(0.08, 0.13, 0.32)) * sky_strength;
         let horizon =
-            blend(Vec3::new(0.70, 0.85, 0.95), Vec3::new(1.05, 0.38, 0.13)) * sky_strength;
+            blend(Vec3::new(0.48, 0.72, 0.98), Vec3::new(1.05, 0.38, 0.13)) * sky_strength;
         Self {
             direction,
             direct_color: color(rgb),
             direct_strength,
             fill_strength: 0.005 + 0.995 * smooth(-10.0, 4.0, elevation),
-            sun_radiance: (rgb * (1.4 * direct_strength)).extend(1.0),
+            sun_radiance: (rgb * (2.4 * direct_strength)).extend(1.0),
             zenith: zenith.extend(1.0),
             horizon: horizon.extend(1.0),
             cloud_top: (blend(
                 settings.clouds.clouds_ambient_color_top.truncate(),
-                Vec3::new(0.85, 0.40, 0.22),
+                Vec3::new(0.88, 0.42, 0.24),
             ) * sky_strength)
                 .extend(0.0),
             cloud_bottom: (blend(
                 settings.clouds.clouds_ambient_color_bottom.truncate(),
-                Vec3::new(0.15, 0.12, 0.18),
+                Vec3::new(0.14, 0.12, 0.19),
             ) * sky_strength)
                 .extend(0.0),
             fog: color(
@@ -103,23 +103,23 @@ impl Daylight {
                 ) * sky_strength,
             ),
             ambient: color(blend(
-                Color::srgb(0.80, 0.88, 1.0)
+                Color::srgb(0.76, 0.86, 1.0)
                     .to_linear()
                     .to_vec4()
                     .truncate(),
                 Vec3::new(0.65, 0.63, 0.70),
             )),
             indirect_top: color(blend(
-                Vec3::new(0.45, 0.65, 0.95),
-                Vec3::new(0.40, 0.48, 0.70),
+                Vec3::new(0.22, 0.48, 0.98),
+                Vec3::new(0.32, 0.42, 0.72),
             )),
             indirect_mid: color(blend(
-                Vec3::new(0.64, 0.70, 0.78),
-                Vec3::new(0.70, 0.53, 0.40),
+                Vec3::new(0.54, 0.72, 0.94),
+                Vec3::new(0.70, 0.52, 0.38),
             )),
             indirect_bottom: color(blend(
-                Vec3::new(0.20, 0.24, 0.15),
-                Vec3::new(0.20, 0.16, 0.10),
+                Vec3::new(0.30, 0.27, 0.16),
+                Vec3::new(0.20, 0.15, 0.09),
             )),
         }
     }

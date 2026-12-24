@@ -102,6 +102,10 @@ impl MaterialExtension for AntiRepeatTerrainExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://gearbox_fields/harvested_wheat/shaders/material.wesl".into()
     }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://gearbox_fields/harvested_wheat/shaders/material.wesl".into()
+    }
 }
 
 #[derive(Component, Debug, Clone, Copy)]
@@ -398,14 +402,19 @@ fn create_ground(
         worn: WornStubble::of(&placed),
         work,
     };
+    let is_backdrop = (placed.bounds.max.x - placed.bounds.min.x) > 100_000.0;
     let material = world
         .resource_mut::<Assets<AntiRepeatTerrainMaterial>>()
         .add(ExtendedMaterial {
             base: StandardMaterial {
                 perceptual_roughness: 0.98,
                 metallic: 0.0,
-                diffuse_transmission: 0.10,
-                thickness: 0.0006,
+                diffuse_transmission: 0.0,
+                opaque_render_method: if is_backdrop {
+                    bevy::material::OpaqueRendererMethod::Forward
+                } else {
+                    bevy::material::OpaqueRendererMethod::Auto
+                },
                 ..default()
             },
             extension,

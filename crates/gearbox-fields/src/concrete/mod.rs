@@ -53,6 +53,10 @@ impl MaterialExtension for ConcreteExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://gearbox_fields/concrete/shaders/material.wesl".into()
     }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://gearbox_fields/concrete/shaders/material.wesl".into()
+    }
 }
 
 pub(super) struct ConcretePlugin {

@@ -2,6 +2,12 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -65,7 +71,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let coarse = smoothstep(0.003, 0.012, footprint);
     let ddx = turn(dpdx(yard_xz), quarter) * mix(1.0, 1.8, coarse);
     let ddy = turn(dpdy(yard_xz), quarter) * mix(1.0, 1.8, coarse);
-    var sun_height = 1.0;
+    var sun_height = 0.7;
+@if(!PREPASS_PIPELINE)
     if (lights.n_directional_lights > 0u) {
         sun_height = max(lights.directional_lights[0].direction_to_light.y, 0.0);
     }
@@ -142,8 +149,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = normal;
     pbr_input.world_normal = ground;
 
+@if(PREPASS_PIPELINE)
+    return deferred_output(in, pbr_input);
+@else {
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
+}
 }

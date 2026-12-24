@@ -201,6 +201,7 @@ pub fn spawn_planet(
             perceptual_roughness: 0.95,
             metallic: 0.0,
             fog_enabled: cfg.surface_kind == 0,
+            opaque_render_method: bevy::material::OpaqueRendererMethod::Forward,
             ..default()
         },
         extension: TerrainExtension {

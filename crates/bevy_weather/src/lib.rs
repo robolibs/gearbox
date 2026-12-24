@@ -106,20 +106,17 @@ impl Default for WeatherSettings {
             sun_position,
             sun_color: Color::srgb(1.0, 0.97, 0.92),
             illuminance: bevy::light::light_consts::lux::RAW_SUNLIGHT,
-            indirect_intensity: 3_000.0,
-            exposure_ev100: 13.5,
-            bloom_intensity: 0.035,
-            fog_color: Color::srgb(0.55, 0.70, 0.86),
-            // Six kilometres is a humid, hazy day, and it washed every acre
-            // past the near field into flat sky-blue long before the horizon —
-            // the ground kept its texture only as far as the next farm. Clear
-            // air is the ordinary case for looking at land, and it is what the
-            // distant backdrop's own colour was measured against.
-            haze_visibility_km: angle("GEARBOX_HAZE_KM", 45.0).clamp(0.5, 200.0),
+            indirect_intensity: 7_800.0,
+            exposure_ev100: 13.6,
+            bloom_intensity: 0.04,
+            fog_color: Color::srgb(0.54, 0.70, 0.88),
+            // Clear country air with gentle aerial perspective so distant land
+            // blends smoothly into the sky horizon instead of ending in a hard edge.
+            haze_visibility_km: angle("GEARBOX_HAZE_KM", 18.0).clamp(0.5, 200.0),
             clouds: CloudsConfig {
                 clouds_raymarch_steps_count: 96,
-                clouds_coverage: angle("GEARBOX_CLOUD_COVER", 0.55).clamp(0.0, 1.0),
-                cloud_shadow_opacity: angle("GEARBOX_CLOUD_SHADOWS", 0.9).clamp(0.0, 1.0),
+                clouds_coverage: angle("GEARBOX_CLOUD_COVER", 0.40).clamp(0.0, 1.0),
+                cloud_shadow_opacity: angle("GEARBOX_CLOUD_SHADOWS", 0.72).clamp(0.0, 1.0),
                 clouds_base_scale: 0.7,
                 clouds_detail_strength: 0.18,
                 clouds_base_edge_softness: 0.14,

@@ -1,4 +1,10 @@
+@if(PREPASS_PIPELINE)
+import bevy_render::globals::Globals;
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings::globals;
+
+@if(PREPASS_PIPELINE)
+@group(0) @binding(1) var<uniform> globals: Globals;
 
 
 struct WheelMapParams {

@@ -326,7 +326,7 @@ fn tyre_bars(along: f32, across: f32, heading: vec2<f32>, across_dir: vec2<f32>,
     let sharp = clamp(0.5 / max(bar.z, 0.04), 0.5, 8.0);
     let raised = (0.5 - 0.5 * cos(phase)) * centre_gap;
     let steepest = heading + across_dir * bar.y * select(-1.0, 1.0, across >= 0.0);
-    let rise = sharp * pow(max(raised, 0.0), sharp - 1.0) * 0.5 * sin(phase);
+    let rise = sharp * pow(max(raised, 1e-4), sharp - 1.0) * 0.5 * sin(phase);
     let slope = bar.w * rise * turn * printed;
     // The relief is deliberately the quiet part. It is the one term whose look
     // depends on where the sun is, and a chevron's two arms stand at right

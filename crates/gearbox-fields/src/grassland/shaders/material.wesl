@@ -2,6 +2,12 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -9,7 +15,9 @@ import bevy_pbr::render::{
 };
 import gearbox_fields::grassland::shaders::palette::{noise, meadow_pattern, meadow_canopy, meadow_tint, meadow_pocket_blend, grass_species, species_tint, dry_country};
 import gearbox_fields::shaders::surface_detail::{surface_footprint, filtered_clumps, fiber_stamp};
-import gearbox_fields::shaders::surface_detail::{SurfaceGeometryParams, surface_geometry_normal, surface_relief, surface_lighting};
+import gearbox_fields::shaders::surface_detail::{SurfaceGeometryParams, surface_geometry_normal, surface_relief};
+@if(!PREPASS_PIPELINE)
+import gearbox_fields::shaders::surface_detail::surface_lighting;
 import gearbox_fields::bare::shaders::cover::{TRAIL_CHUNK, worn, washed_into, height_blend, settled, verge_damp, inside_field, rut_of, earth_mottle, way_read, tyre_bars, DrivenTrail, TREAD_SHOW, UNDER_SHOW, SEPARATE_M, TREAD_DEBUG, tread_checker, lattice};
 import gearbox_fields::shaders::interaction::{WheelMapParams, sample_wheels, wheel_scar};
 
@@ -402,9 +410,14 @@ fn meadow_surface(world_xz: vec2<f32>, normal: vec3<f32>, cover: f32, near: f32)
     ground = height_blend(ground, grass_detail, 1.0 - bared, earth, dirt_detail, bared).rgb;
     ground *= mix(1.0, 0.74, verge_damp(driven));
     let pressed = cover;
+    let base_rough = mix(mix(0.95, 0.99, dry), 0.88, damp * exposed);
+    let track_rough = mix(base_rough, 0.78, clamp(bared * 0.65 + pressed * 0.75, 0.0, 1.0));
+    let pool_rough = mix(track_rough, 0.42, pool.y * bared);
+    let grit_breakup = (dirt_detail - 0.5) * 0.14 * bared * texture_visibility;
+    let final_rough = clamp(pool_rough + grit_breakup, 0.35, 1.0);
     return MeadowSurface(
         vec4<f32>(ground * (1.0 - trample_params.darkening * 1.2 * pressed), 1.0),
-        mix(mix(0.96, 1.0, dry), 0.94, damp * exposed),
+        final_rough,
     );
 }
 
@@ -444,24 +457,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shown = clamp(drove.cover, 0.0, 1.0);
     pbr_input.N = normalize(
         surface_relief(in.world_position.xz, normal, surface_footprint(in.world_position.xz))
-        + vec3<f32>(print.y, 0.0, print.z));
+        + vec3<f32>(print.y + drove.rut.y * TREAD_SHOW, 0.0, print.z + drove.rut.z * TREAD_SHOW));
     pbr_input.world_normal = normal;
     let surface = meadow_surface(in.world_position.xz, normal, drove.cover, drove.near);
     // A low sun is caught by the blades before it reaches the soil between
     // them, so the ground loses light faster than the grass standing on it.
-    var sun_height = 1.0;
+    var sun_height = 0.7;
+@if(!PREPASS_PIPELINE)
     if (lights.n_directional_lights > 0u) {
         sun_height = max(lights.directional_lights[0].direction_to_light.y, 0.0);
     }
     let shaded = mix(0.72, 1.0, smoothstep(0.1, 0.7, sun_height));
+    let rut_ao = clamp(1.0 + drove.rut.x * 3.2, 0.82, 1.08);
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff,
-        vec4<f32>(washed(in.world_position.xz, surface.color.rgb) * shaded * mix(1.0, 0.40, print.x) * (1.0 + print.w * 0.85),
+        vec4<f32>(washed(in.world_position.xz, surface.color.rgb) * shaded * rut_ao * mix(1.0, 0.40, print.x) * clamp(1.0 + print.w * 0.85, 0.25, 1.85),
             surface.color.a));
     pbr_input.material.perceptual_roughness = surface.roughness;
     pbr_input.material.metallic = 0.0;
     pbr_input.material.reflectance = vec3<f32>(0.04);
     pbr_input.specular_occlusion = 0.0;
 
+@if(PREPASS_PIPELINE)
+    return deferred_output(in, pbr_input);
+@else {
     var out: FragmentOutput;
     out.color = surface_lighting(pbr_input,
         0.65 * (1.0 - drove.cover));
@@ -470,4 +488,5 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         out.color = vec4<f32>(vec3<f32>(shown), 1.0);
     }
     return out;
+}
 }

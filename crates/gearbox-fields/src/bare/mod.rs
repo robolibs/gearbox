@@ -456,6 +456,10 @@ impl MaterialExtension for BareExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://gearbox_fields/bare/shaders/material.wesl".into()
     }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://gearbox_fields/bare/shaders/material.wesl".into()
+    }
 }
 
 /// Hands every bare ground the lines the wheels have driven. The trail is one
@@ -761,6 +765,11 @@ fn ground(
                 fog_enabled: bare.planet.x == 0.0,
                 perceptual_roughness: roughness,
                 metallic: 0.0,
+                opaque_render_method: if (placed.bounds.max.x - placed.bounds.min.x) > 100_000.0 {
+                    bevy::material::OpaqueRendererMethod::Forward
+                } else {
+                    bevy::material::OpaqueRendererMethod::Auto
+                },
                 ..default()
             },
             extension,

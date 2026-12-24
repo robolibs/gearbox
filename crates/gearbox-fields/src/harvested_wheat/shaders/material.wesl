@@ -2,6 +2,12 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 };
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -9,7 +15,9 @@ import bevy_pbr::render::{
 import gearbox_fields::shaders::interaction::{WheelMapParams, sample_wheels, wheel_scar};
 import gearbox_fields::harvested_wheat::shaders::patches::{regrowth, row_drift, row_wobble, plant_jog};
 import gearbox_fields::shaders::surface_detail::{surface_footprint, filtered_clumps, fiber_stamp};
-import gearbox_fields::shaders::surface_detail::{SurfaceGeometryParams, surface_geometry_normal, surface_relief, surface_lighting};
+import gearbox_fields::shaders::surface_detail::{SurfaceGeometryParams, surface_geometry_normal, surface_relief};
+@if(!PREPASS_PIPELINE)
+import gearbox_fields::shaders::surface_detail::surface_lighting;
 import gearbox_fields::tillage::shaders::work::{work_at, soil_relief, soil_colour, ridge_slope};
 import gearbox_fields::bare::shaders::cover::{TRAIL_CHUNK, worn, washed_into, height_blend, settled, verge_damp, inside_field, rut_of, earth_mottle, way_read, tyre_bars, DrivenTrail, TREAD_SHOW, UNDER_SHOW, SEPARATE_M, TREAD_DEBUG, tread_checker, lattice};
 
@@ -591,7 +599,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // on the rows, a way crossing them at a slant ended a row at a time.
     let met = height_blend(color.rgb, 0.5, 1.0 - bared, earth, grit, bared);
     color = vec4<f32>(washed(in.world_position.xz,
-        met.rgb * mix(1.0, 0.74, verge_damp(bared)) * mix(1.0, 0.40, print.x) * (1.0 + print.w * 0.85)), 1.0);
+        met.rgb * mix(1.0, 0.74, verge_damp(bared)) * mix(1.0, 0.40, print.x) * clamp(1.0 + print.w * 0.85, 0.25, 1.85)), 1.0);
     @if((VERTEX_COLORS))
     color = color * in.color;
     // Where a tool has worked the stubble it is soil, cut and ridged. Near to
@@ -617,6 +625,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.specular_occlusion = 0.0;
     pbr_input.material.metallic = 0.0;
 
+@if(PREPASS_PIPELINE)
+    return deferred_output(in, pbr_input);
+@else {
     var out: FragmentOutput;
     // Worked soil has no straw canopy left to catch the light.
     out.color = surface_lighting(pbr_input, 0.45 * (1.0 - pressed) * (1.0 - worked));
@@ -625,4 +636,5 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         out.color = vec4<f32>(vec3<f32>(shown), 1.0);
     }
     return out;
+}
 }

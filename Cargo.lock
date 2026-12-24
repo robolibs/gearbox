@@ -296,6 +296,15 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approx"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f2a05fd1bd10b2527e20a2cd32d8873d115b8b39fe219ee25f42a8aca6ba278"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
@@ -912,7 +921,7 @@ version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d9f08cbe2876a34d0ad0534a5b18c4c77da2dafc1cefd744ece45c79e029196"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "bevy_math",
  "bevy_reflect",
  "itertools 0.14.0",
@@ -1266,6 +1275,7 @@ dependencies = [
  "bevy_scene",
  "bevy_shader",
  "bevy_shape",
+ "bevy_solari",
  "bevy_state",
  "bevy_tasks",
  "bevy_text",
@@ -1375,7 +1385,7 @@ version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17b8450e5d05ddd0cbba76e439c769f030a354a685630b919301071943487294"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "bevy_reflect",
  "derive_more",
  "glam 0.33.7",
@@ -1728,6 +1738,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_solari"
+version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17e09260dd2001f2aeccc671a27ca71fc78f4da211a128596f1014e44424960b"
+dependencies = [
+ "bevy_anti_alias",
+ "bevy_app",
+ "bevy_asset",
+ "bevy_camera",
+ "bevy_color",
+ "bevy_core_pipeline",
+ "bevy_derive",
+ "bevy_diagnostic",
+ "bevy_ecs",
+ "bevy_image",
+ "bevy_light",
+ "bevy_math",
+ "bevy_mesh",
+ "bevy_pbr",
+ "bevy_platform",
+ "bevy_reflect",
+ "bevy_render",
+ "bevy_shader",
+ "bevy_transform",
+ "bevy_utils",
+ "bytemuck",
+ "derive_more",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "bevy_state"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1881,7 +1923,7 @@ checksum = "397c685e6ab6d4d87b89fb4ce11993c223d0e3c7b34c415cb4b9f69f213d85b6"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_winit",
- "approx",
+ "approx 0.5.1",
  "bevy_a11y",
  "bevy_android",
  "bevy_app",
@@ -2266,6 +2308,16 @@ name = "cfg_aliases"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
+name = "cgmath"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a98d30140e3296250832bbaaff83b27dcd6fa3cc70fb6f1f3e5c9c0023b5317"
+dependencies = [
+ "approx 0.4.0",
+ "num-traits",
+]
 
 [[package]]
 name = "chacha20"
@@ -3268,6 +3320,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ehttp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04499d3c719edecfad5c9b46031726c8540905d73be6d7e4f9788c4a298da908"
+dependencies = [
+ "document-features",
+ "js-sys",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3936,8 +4002,10 @@ dependencies = [
  "bevy",
  "bytemuck",
  "gearbox-globe",
+ "pollster",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -4154,7 +4222,7 @@ version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "bytemuck",
  "libm",
 ]
@@ -4174,7 +4242,7 @@ version = "0.33.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e762b9b188634fc508d4ec54b62ea3d352c43fd431d18d05d46f559f217f4725"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "bytemuck",
  "encase",
  "libm",
@@ -4188,7 +4256,7 @@ version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "375b4fa374a343fef990a18a6e0413d54bd990c6d7b8c7ada2d3c884275edea3"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "glam 0.30.10",
  "num-traits",
  "simba",
@@ -4916,6 +4984,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "instant"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0242819d153cba4b4b05a5a8f2a7e9bbf97b6055b2a002b395c96b5ff3c0222"
+dependencies = [
+ "cfg-if 1.0.4",
+]
+
+[[package]]
 name = "inventory"
 version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5102,7 +5179,7 @@ dependencies = [
  "tokio-websockets",
  "tracing",
  "url",
- "webpki-roots",
+ "webpki-roots 1.0.9",
  "ws_stream_wasm",
 ]
 
@@ -5657,18 +5734,39 @@ dependencies = [
 [[package]]
 name = "mara"
 version = "0.4.1"
-source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
 dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
+ "image",
+ "mara_3d",
  "mara_backend_egui",
  "mara_bevy",
+ "mara_board",
+ "mara_canvas",
+ "mara_code",
  "mara_core",
  "mara_gpu",
+ "mara_graph",
+ "mara_image",
+ "mara_map",
  "pollster",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "mara_3d"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "egui-wgpu",
+ "mara_backend_egui",
+ "mara_core",
+ "three-d",
+ "wgpu",
 ]
 
 [[package]]
@@ -5678,9 +5776,12 @@ source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8c
 dependencies = [
  "egui",
  "egui-scale",
+ "egui-wgpu",
  "egui_extras",
  "iconflow",
  "mara_core",
+ "mara_gpu",
+ "wgpu",
 ]
 
 [[package]]
@@ -5699,6 +5800,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mara_board"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "mara_core",
+]
+
+[[package]]
+name = "mara_canvas"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "mara_core",
+]
+
+[[package]]
+name = "mara_code"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+
+[[package]]
 name = "mara_core"
 version = "0.4.1"
 source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
@@ -5706,6 +5828,7 @@ dependencies = [
  "ahash",
  "egui",
  "iconflow",
+ "mara_gpu",
  "pastel",
 ]
 
@@ -5715,6 +5838,39 @@ version = "0.4.1"
 source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
 dependencies = [
  "egui-wgpu",
+]
+
+[[package]]
+name = "mara_graph"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "mara_backend_egui",
+ "mara_core",
+ "mara_gpu",
+ "slab",
+ "smallvec",
+ "wgpu",
+]
+
+[[package]]
+name = "mara_image"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "mara_core",
+]
+
+[[package]]
+name = "mara_map"
+version = "0.4.1"
+source = "git+https://github.com/dave-gray101/mara?rev=0ba23f4de3971a965d54fbe8cb01deb7b9c76741#0ba23f4de3971a965d54fbe8cb01deb7b9c76741"
+dependencies = [
+ "ehttp",
+ "mara_core",
+ "ureq",
 ]
 
 [[package]]
@@ -5823,6 +5979,23 @@ dependencies = [
  "molla-sim",
  "molla-storage",
  "wgpu",
+]
+
+[[package]]
+name = "molla-arm-demos"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "molla-actuators",
+ "molla-compute",
+ "molla-core",
+ "molla-geometry",
+ "molla-kernels",
+ "molla-math",
+ "molla-sim",
+ "molla-solvers",
+ "openusd",
+ "usd_bevy",
 ]
 
 [[package]]
@@ -6012,7 +6185,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "webpki-roots",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -6114,7 +6287,7 @@ version = "0.33.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d43ddcacf343185dfd6de2ee786d9e8b1c2301622afab66b6c73baf9882abfd"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "matrixmultiply",
  "nalgebra-macros",
  "num-complex",
@@ -6977,6 +7150,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "open-enum"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dade6588e04b299d95e626bdb419f0331060c58f1ea585ee4cf1891e02141c47"
+dependencies = [
+ "open-enum-derive",
+]
+
+[[package]]
+name = "open-enum-derive"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ac466f80b5b36d07713a3d46c7a49d7ea666b857999d714ef0a1aaa1fb4ac6b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7075,7 +7268,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -7212,7 +7405,7 @@ version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f7e4d41f17de279308ca679ae0e30e7eef68e36088dd5a34e7d7923461cf0d"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "arrayvec",
  "bitflags 2.13.2",
  "downcast-rs 2.0.2",
@@ -8070,8 +8263,8 @@ checksum = "2a34bde3561f980a51c70495164200569a11662644fe5af017f0b5d7015688cc"
 dependencies = [
  "cfg-if 0.1.10",
  "libc",
- "nix 0.31.3",
- "rand 0.10.2",
+ "nix 0.23.2",
+ "rand 0.8.8",
  "winapi",
 ]
 
@@ -8909,7 +9102,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c99284beb21666094ba2b75bbceda012e610f5479dfcc2d6e2426f53197ffd95"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "libm",
  "num-complex",
  "num-traits",
@@ -8988,6 +9181,9 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "slotmap"
@@ -9446,6 +9642,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if 1.0.4",
+]
+
+[[package]]
+name = "three-d"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e73bbcfd30f69623bed55b90bcc084d316fab03a490c2087935c2aa287bd6995"
+dependencies = [
+ "cgmath",
+ "glow",
+ "instant",
+ "open-enum",
+ "thiserror 2.0.20",
+ "three-d-asset",
+]
+
+[[package]]
+name = "three-d-asset"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd4e4e9bc05e4010efbaa0a0296870b2d28102171deffbf69de7b305cff2d47a"
+dependencies = [
+ "cgmath",
+ "half",
+ "thiserror 2.0.20",
+ "web-sys",
 ]
 
 [[package]]
@@ -10029,6 +10251,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "2.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-pki-types",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
 name = "url"
 version = "2.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10523,6 +10761,15 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
+name = "webpki-roots"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
@@ -10712,7 +10959,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "once_cell",
- "ordered-float 5.5.0",
+ "ordered-float 4.6.0",
  "parking_lot",
  "portable-atomic",
  "portable-atomic-util",

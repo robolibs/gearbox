@@ -67,6 +67,10 @@ impl MaterialExtension for MeadowExtension {
     fn fragment_shader() -> ShaderRef {
         "embedded://gearbox_fields/grassland/shaders/material.wesl".into()
     }
+
+    fn deferred_fragment_shader() -> ShaderRef {
+        "embedded://gearbox_fields/grassland/shaders/material.wesl".into()
+    }
 }
 
 pub(super) struct GrasslandPlugin {
@@ -262,14 +266,19 @@ fn create_ground(
             settings.sampler = bevy::image::ImageSampler::linear();
         })
         .load("embedded://gearbox_fields/grassland/textures/soil_albedo.jpg");
+    let is_backdrop = (placed.bounds.max.x - placed.bounds.min.x) > 100_000.0;
     let material = world
         .resource_mut::<Assets<MeadowMaterial>>()
         .add(ExtendedMaterial {
             base: StandardMaterial {
                 perceptual_roughness: 0.95,
                 metallic: 0.0,
-                diffuse_transmission: 0.25,
-                thickness: 0.0002,
+                diffuse_transmission: 0.0,
+                opaque_render_method: if is_backdrop {
+                    bevy::material::OpaqueRendererMethod::Forward
+                } else {
+                    bevy::material::OpaqueRendererMethod::Auto
+                },
                 ..default()
             },
             extension: MeadowExtension {

@@ -7,6 +7,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{
     AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
     DirectionalLightTexture, EnvironmentMapLight, SunDisk,
@@ -15,8 +16,10 @@ use bevy::pbr::{AtmosphereSettings, DistanceFog, FogFalloff};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
+    Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
 };
+use bevy::render::view::DebandDither;
 use crate::clouds::config::CloudsConfig;
 use crate::clouds::{CloudsCamera, CloudsPlugin};
 
@@ -42,7 +45,7 @@ impl Plugin for SkyPlugin {
             app.add_plugins(CloudsPlugin);
         }
         app.insert_resource(clouds)
-            .insert_resource(DirectionalLightShadowMap { size: 4096 })
+            .insert_resource(DirectionalLightShadowMap { size: 2048 })
             .add_systems(Startup, spawn_daylight)
             .add_systems(
                 Update,
@@ -74,22 +77,45 @@ fn draw_meshes_for_lean_views(
 }
 
 /// The lean sun follows the sun: direction, colour, strength and the cloud
-/// shadow it carries.
+/// shadow it carries. It stays `Visibility::Hidden` whenever no camera renders
+/// `LEAN_LAYER` so ray-tracing backends (which inspect every extracted
+/// `DirectionalLight` without filtering `RenderLayers`) never see a duplicate
+/// sun.
 fn mirror_lean_sun(
     mut commands: Commands,
-    suns: Query<(&Transform, &DirectionalLight, Option<&DirectionalLightTexture>), With<Sun>>,
+    suns: Query<(&Transform, &DirectionalLight, Option<&DirectionalLightTexture>, &SunDisk), With<Sun>>,
+    lean_cameras: Query<&RenderLayers, With<Camera3d>>,
     mut lean: Query<
-        (Entity, &mut Transform, &mut DirectionalLight, Option<&DirectionalLightTexture>),
+        (
+            Entity,
+            &mut Transform,
+            &mut DirectionalLight,
+            &mut SunDisk,
+            &mut Visibility,
+            Option<&DirectionalLightTexture>,
+        ),
         (With<LeanSun>, Without<Sun>),
     >,
 ) {
-    let Some((transform, light, texture)) = suns.iter().next() else {
+    let Some((transform, light, texture, disk)) = suns.iter().next() else {
         return;
     };
-    for (entity, mut lean_transform, mut lean_light, lean_texture) in &mut lean {
+    let need_lean = lean_cameras
+        .iter()
+        .any(|layers| layers.intersects(&RenderLayers::layer(crate::LEAN_LAYER)));
+    let target_vis = if need_lean {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (entity, mut lean_transform, mut lean_light, mut lean_disk, mut vis, lean_texture) in &mut lean {
+        if *vis != target_vis {
+            *vis = target_vis;
+        }
         *lean_transform = *transform;
         lean_light.color = light.color;
         lean_light.illuminance = light.illuminance;
+        *lean_disk = disk.clone();
         if let (Some(texture), None) = (texture, lean_texture) {
             commands.entity(entity).insert(texture.clone());
         }
@@ -107,14 +133,16 @@ fn spawn_daylight(mut commands: Commands, settings: Res<WeatherSettings>) {
             illuminance: settings.illuminance,
             color: settings.sun_color,
             shadow_maps_enabled: sun_shadows(),
+            shadow_depth_bias: 0.008,
+            shadow_normal_bias: 0.6,
             ..default()
         },
         sun_disk(&settings),
         CascadeShadowConfigBuilder {
             num_cascades: 4,
             minimum_distance: 0.1,
-            maximum_distance: 800.0,
-            first_cascade_far_bound: 40.0,
+            maximum_distance: 450.0,
+            first_cascade_far_bound: 14.0,
             overlap_proportion: 0.2,
         }
         .build(),
@@ -123,13 +151,14 @@ fn spawn_daylight(mut commands: Commands, settings: Res<WeatherSettings>) {
         LeanSun,
         Name::new("Lean sun"),
         Transform::default(),
+        Visibility::Hidden,
         DirectionalLight {
             illuminance: settings.illuminance,
             color: settings.sun_color,
             shadow_maps_enabled: false,
             ..default()
         },
-        SunDisk::OFF,
+        sun_disk(&settings),
         RenderLayers::layer(crate::LEAN_LAYER),
     ));
 }
@@ -169,7 +198,7 @@ fn synchronize_daylight(
     added: Query<Entity, Added<WeatherLook>>,
     mut images: ResMut<Assets<Image>>,
     mut clear: ResMut<ClearColor>,
-    mut sky_map: Local<Option<Handle<Image>>>,
+    mut sky_maps: Local<Option<(Handle<Image>, Handle<Image>)>>,
 ) {
     if !settings.is_changed() && added.is_empty() {
         return;
@@ -220,26 +249,42 @@ fn synchronize_daylight(
     if cameras.is_empty() {
         return;
     }
-    // One cubemap for the session, rewritten in place: a fresh image per
-    // change left views a frame without their environment map while the
-    // pipelines still expected one, which wgpu rejects.
-    let texels = gradient_texels(
-        daylight.indirect_top.into(),
-        daylight.indirect_mid.into(),
-        daylight.indirect_bottom.into(),
-    );
-    let handle = match sky_map.clone().filter(|handle| images.contains(handle)) {
-        Some(handle) => {
-            if let Some(mut image) = images.get_mut(&handle) {
-                image.data = Some(texels);
+    // Two dedicated cubemaps for the session, rewritten in place so views never
+    // lose their bound image handles: a cosine-convolved Lambertian irradiance
+    // diffuse map and a full GGX pre-filtered roughness mip-chain specular map.
+    let params = SkyIblParams::from_daylight(&daylight, &settings);
+    let diffuse_texels = sky_diffuse_irradiance_texels(&params);
+    let specular_texels = sky_specular_prefiltered_texels(&params);
+    let (diffuse_handle, specular_handle) = match sky_maps
+        .clone()
+        .filter(|(d, s)| images.contains(d) && images.contains(s))
+    {
+        Some((diffuse_handle, specular_handle)) => {
+            if let Some(mut image) = images.get_mut(&diffuse_handle) {
+                image.data = Some(diffuse_texels);
             }
-            handle
+            if let Some(mut image) = images.get_mut(&specular_handle) {
+                image.data = Some(specular_texels);
+            }
+            (diffuse_handle, specular_handle)
         }
-        None => sky_map.insert(images.add(gradient_cubemap(texels))).clone(),
+        None => {
+            let d = images.add(sky_cubemap_image(
+                SKY_DIFFUSE_SIZE,
+                1,
+                diffuse_texels,
+            ));
+            let s = images.add(sky_cubemap_image(
+                SKY_SPECULAR_SIZE,
+                SKY_SPECULAR_MIPS,
+                specular_texels,
+            ));
+            sky_maps.insert((d, s)).clone()
+        }
     };
     let map = EnvironmentMapLight {
-        diffuse_map: handle.clone(),
-        specular_map: handle,
+        diffuse_map: diffuse_handle,
+        specular_map: specular_handle,
         intensity: settings.indirect_intensity * daylight.fill_strength * sky.diffuse_gain,
         ..default()
     };
@@ -249,40 +294,232 @@ fn synchronize_daylight(
         // Haze toward the sun takes its colour: the glow that gives a low sun depth.
         fog.directional_light_color = daylight.direct_color.with_alpha(0.45);
         ambient.color = daylight.ambient;
-        ambient.brightness = 50.0 * daylight.fill_strength * sky.diffuse_gain;
+        // Directional sky/ground bounce comes from the convolved diffuse IBL; keep
+        // uniform ambient minimal so crevices and contact shadows stay deep.
+        ambient.brightness = 8.0 * daylight.fill_strength * sky.diffuse_gain;
         if let Some(mut environment) = environment {
             *environment = map.clone();
         }
     }
 }
 
-/// Sky, horizon and ground fill as the six faces of a 1x1 cubemap.
-fn gradient_texels(top: LinearRgba, mid: LinearRgba, bottom: LinearRgba) -> Vec<u8> {
-    [mid, mid, top, bottom, mid, mid]
-        .into_iter()
-        .flat_map(|colour| colour.to_f32_array())
-        .flat_map(|value| half::f16::from_f32(value).to_le_bytes())
-        .collect()
+/// Diffuse irradiance cubemap resolution (per face) and GGX specular mip pyramid.
+const SKY_DIFFUSE_SIZE: u32 = 16;
+const SKY_SPECULAR_SIZE: u32 = 64;
+const SKY_SPECULAR_MIPS: u32 = 7; // 64, 32, 16, 8, 4, 2, 1
+
+struct SkyIblParams {
+    top: Vec3,
+    mid: Vec3,
+    bottom: Vec3,
+    cloud_tint: Vec3,
+    sun_dir: Vec3,
+    sun_glow: Vec3,
+    overcast: f32,
 }
 
-fn gradient_cubemap(texels: Vec<u8>) -> Image {
-    Image {
-        texture_view_descriptor: Some(TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::Cube),
-            ..default()
-        }),
-        ..Image::new(
-            Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 6,
-            },
-            TextureDimension::D2,
-            texels,
-            TextureFormat::Rgba16Float,
-            RenderAssetUsages::default(),
-        )
+impl SkyIblParams {
+    fn from_daylight(daylight: &Daylight, settings: &WeatherSettings) -> Self {
+        let top: LinearRgba = daylight.indirect_top.into();
+        let mid: LinearRgba = daylight.indirect_mid.into();
+        let bottom: LinearRgba = daylight.indirect_bottom.into();
+        let overcast = settings.clouds.clouds_coverage.clamp(0.0, 1.0);
+        let wetness = settings.soil_moisture.clamp(0.0, 1.0);
+        // Wet soil absorbs more light and bounces slightly cooler/darker fill.
+        let ground_scale = 1.0 - 0.30 * wetness;
+        let sun_col = daylight.sun_radiance.truncate();
+        Self {
+            top: Vec3::new(top.red, top.green, top.blue),
+            mid: Vec3::new(mid.red, mid.green, mid.blue),
+            bottom: Vec3::new(bottom.red, bottom.green, bottom.blue) * ground_scale,
+            cloud_tint: daylight.cloud_top.truncate().max(Vec3::splat(0.35)),
+            sun_dir: daylight.direction.normalize_or_zero(),
+            sun_glow: sun_col * daylight.direct_strength * (1.0 - 0.85 * overcast),
+            overcast,
+        }
     }
+
+    /// Evaluates physically-inspired sky + cloud deck + broad Mie aureole +
+    /// warm field bounce radiance along unit world direction `dir`.
+    /// Deliberately omits a sharp solar disc spike because the analytical
+    /// `DirectionalLight` already provides direct sunlight; omitting the spike
+    /// prevents fireflies when ray-traced GI (Solari) samples mip 0 directly.
+    fn sample(&self, dir: Vec3, _include_sun_core: bool) -> Vec3 {
+        if dir.y >= 0.0 {
+            let elev = dir.y.clamp(0.0, 1.0);
+            let t = elev.powf(0.45);
+            let mut sky = self.mid.lerp(self.top, t);
+            // Soft cloud-deck bounce overhead proportional to cloud cover.
+            let cloud_band = (elev * 2.5).clamp(0.0, 1.0) * (1.0 - 0.35 * elev);
+            sky = sky.lerp(self.cloud_tint * 0.72, self.overcast * 0.45 * cloud_band);
+            let cos_theta = dir.dot(self.sun_dir).clamp(0.0, 1.0);
+            let aureole = cos_theta.powf(6.0) * 0.24;
+            (sky + self.sun_glow * aureole).max(Vec3::ZERO)
+        } else {
+            // Smooth horizon-to-field ground bounce under the machine.
+            let t = (-dir.y).clamp(0.0, 1.0).powf(0.45);
+            self.mid.lerp(self.bottom, t).max(Vec3::ZERO)
+        }
+    }
+}
+
+fn cube_face_direction(face: usize, u: f32, v: f32) -> Vec3 {
+    match face {
+        0 => Vec3::new(1.0, -v, -u),
+        1 => Vec3::new(-1.0, -v, u),
+        2 => Vec3::new(u, 1.0, v),
+        3 => Vec3::new(u, -1.0, -v),
+        4 => Vec3::new(u, -v, 1.0),
+        _ => Vec3::new(-u, -v, -1.0),
+    }
+    .normalize()
+}
+
+fn tangent_basis(n: Vec3) -> (Vec3, Vec3) {
+    let up = if n.y.abs() < 0.99 { Vec3::Y } else { Vec3::X };
+    let t = up.cross(n).normalize();
+    let b = n.cross(t);
+    (t, b)
+}
+
+fn radical_inverse_vdc(mut bits: u32) -> f32 {
+    bits = (bits << 16) | (bits >> 16);
+    bits = ((bits & 0x5555_5555) << 1) | ((bits & 0xAAAA_AAAA) >> 1);
+    bits = ((bits & 0x3333_3333) << 2) | ((bits & 0xCCCC_CCCC) >> 2);
+    bits = ((bits & 0x0F0F_0F0F) << 4) | ((bits & 0xF0F0_F0F0) >> 4);
+    bits = ((bits & 0x00FF_00FF) << 8) | ((bits & 0xFF00_FF00) >> 8);
+    (bits as f32) * 2.328_306_4e-10
+}
+
+fn push_f16_rgba(out: &mut Vec<u8>, rgb: Vec3) {
+    for c in [rgb.x.max(0.0), rgb.y.max(0.0), rgb.z.max(0.0), 1.0_f32] {
+        out.extend_from_slice(&half::f16::from_f32(c).to_le_bytes());
+    }
+}
+
+/// Cosine-weighted Lambertian hemisphere irradiance cubemap (`16x16x6`) so
+/// diffuse surfaces receive smooth sky-blue top fill and earthy ground bounce.
+fn sky_diffuse_irradiance_texels(params: &SkyIblParams) -> Vec<u8> {
+    const SAMPLES: u32 = 48;
+    let n = SKY_DIFFUSE_SIZE as usize;
+    let mut out = Vec::with_capacity(6 * n * n * 4 * 2);
+    for face in 0..6 {
+        for py in 0..n {
+            let v = 2.0 * ((py as f32 + 0.5) / n as f32) - 1.0;
+            for px in 0..n {
+                let u = 2.0 * ((px as f32 + 0.5) / n as f32) - 1.0;
+                let normal = cube_face_direction(face, u, v);
+                let (tangent, bitangent) = tangent_basis(normal);
+                let mut accum = Vec3::ZERO;
+                for i in 0..SAMPLES {
+                    // Malley's cosine-weighted hemisphere sampling.
+                    let xi1 = (i as f32 + 0.5) / SAMPLES as f32;
+                    let xi2 = radical_inverse_vdc(i);
+                    let r = xi1.sqrt();
+                    let phi = std::f32::consts::TAU * xi2;
+                    let lx = r * phi.cos();
+                    let ly = r * phi.sin();
+                    let lz = (1.0 - xi1).max(0.0).sqrt();
+                    let dir = (tangent * lx + bitangent * ly + normal * lz).normalize();
+                    accum += params.sample(dir, false);
+                }
+                push_f16_rgba(&mut out, accum / SAMPLES as f32);
+            }
+        }
+    }
+    out
+}
+
+/// Full 7-level GGX importance-sampled pre-filtered specular cubemap (`64x64x6`,
+/// `TextureDataOrder::LayerMajor`) so paint, chrome, glass, and rubber tyres
+/// reflect accurate sharpness for their roughness.
+fn sky_specular_prefiltered_texels(params: &SkyIblParams) -> Vec<u8> {
+    let mut mip_texels = 0usize;
+    for mip in 0..SKY_SPECULAR_MIPS {
+        let s = (SKY_SPECULAR_SIZE >> mip).max(1) as usize;
+        mip_texels += s * s;
+    }
+    let mut out = Vec::with_capacity(6 * mip_texels * 4 * 2);
+    for face in 0..6 {
+        for mip in 0..SKY_SPECULAR_MIPS {
+            let size = (SKY_SPECULAR_SIZE >> mip).max(1) as usize;
+            let roughness = mip as f32 / (SKY_SPECULAR_MIPS - 1) as f32;
+            let a = (roughness * roughness).max(0.001);
+            let a2 = a * a;
+            let samples: u32 = match mip {
+                0 => 1,
+                1..=2 => 16,
+                _ => 24,
+            };
+            for py in 0..size {
+                let v = 2.0 * ((py as f32 + 0.5) / size as f32) - 1.0;
+                for px in 0..size {
+                    let u = 2.0 * ((px as f32 + 0.5) / size as f32) - 1.0;
+                    let r_dir = cube_face_direction(face, u, v);
+                    if mip == 0 {
+                        push_f16_rgba(&mut out, params.sample(r_dir, true));
+                        continue;
+                    }
+                    let (tangent, bitangent) = tangent_basis(r_dir);
+                    let mut accum = Vec3::ZERO;
+                    let mut total_w = 0.0_f32;
+                    for i in 0..samples {
+                        let xi1 = (i as f32 + 0.5) / samples as f32;
+                        let xi2 = radical_inverse_vdc(i);
+                        let phi = std::f32::consts::TAU * xi1;
+                        let cos_theta =
+                            ((1.0 - xi2) / (1.0 + (a2 - 1.0) * xi2).max(1e-5)).clamp(0.0, 1.0).sqrt();
+                        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+                        let h = (tangent * (phi.cos() * sin_theta)
+                            + bitangent * (phi.sin() * sin_theta)
+                            + r_dir * cos_theta)
+                            .normalize();
+                        let l = (2.0 * r_dir.dot(h) * h - r_dir).normalize();
+                        let n_dot_l = r_dir.dot(l).max(0.0);
+                        if n_dot_l > 0.0 {
+                            accum += params.sample(l, mip <= 2) * n_dot_l;
+                            total_w += n_dot_l;
+                        }
+                    }
+                    let color = if total_w > 0.0 {
+                        accum / total_w
+                    } else {
+                        params.sample(r_dir, false)
+                    };
+                    push_f16_rgba(&mut out, color);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sky_cubemap_image(size: u32, mip_level_count: u32, texels: Vec<u8>) -> Image {
+    let mut image = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        texels,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.texture_descriptor.mip_level_count = mip_level_count;
+    image.data_order = TextureDataOrder::LayerMajor;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        mip_level_count: Some(mip_level_count),
+        ..default()
+    });
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
 }
 
 // Air scatters blue out of what lies behind it and scatters sky blue in, so
@@ -370,6 +607,7 @@ fn insert_weather_look(camera: &mut EntityCommands, settings: &WeatherSettings) 
             ev100: settings.exposure_ev100,
         },
         Tonemapping::AgX,
+        DebandDither::Enabled,
         DistanceFog {
             color: settings.fog_color,
             falloff: body_haze(settings, settings.haze_visibility_km),

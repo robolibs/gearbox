@@ -32,6 +32,14 @@ impl Material for CloudsMaterial {
         if self.shell.w > 0.5 { AlphaMode::Premultiplied } else { AlphaMode::Opaque }
     }
 
+    fn opaque_render_method(&self) -> bevy::material::OpaqueRendererMethod {
+        bevy::material::OpaqueRendererMethod::Forward
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Path(
             AssetPath::from_path_buf(embedded_path!("shaders/clouds.wesl")).with_source("embedded"),

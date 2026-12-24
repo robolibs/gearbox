@@ -1,7 +1,16 @@
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::alpha_discard,
+};
+@if(PREPASS_PIPELINE)
+import bevy_pbr::{
+    prepass::io::{VertexOutput, FragmentOutput},
+    deferred::functions::deferred_output,
+};
+@else
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import gearbox_globe::surface::planet_albedo;
 import gearbox_fields::shaders::interaction::{WheelMapParams, sample_wheels, wheel_scar};
@@ -593,7 +602,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         grass_share = met.a;
     }
 
-    colour *= shade_of_clumps * mix(1.0, 0.74, verge_damp(bared)) * mix(1.0, 0.72, print.x) * (1.0 + print.w * 0.40);
+    colour *= shade_of_clumps * mix(1.0, 0.74, verge_damp(bared)) * mix(1.0, 0.72, print.x) * clamp(1.0 + print.w * 0.40, 0.35, 1.50);
     // The floor of a trough sees less of the sky than the ground beside it, and
     // the spoil on its shoulders catches what the floor misses. Read off the
     // depth itself, so it holds whatever the sun is doing — which is what makes
@@ -644,6 +653,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = shaped;
     pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
 
+@if(PREPASS_PIPELINE)
+    return deferred_output(in, pbr_input);
+@else {
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
@@ -651,4 +663,5 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         out.color = vec4<f32>(vec3<f32>(shown), 1.0);
     }
     return out;
+}
 }

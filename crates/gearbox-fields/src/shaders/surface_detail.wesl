@@ -1,3 +1,4 @@
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT},
     pbr_functions::{apply_pbr_lighting, calculate_diffuse_color, calculate_F0_dielectric, main_pass_post_lighting_processing},
@@ -9,6 +10,7 @@ import bevy_pbr::render::{
     fog::{linear_fog, exponential_fog, exponential_squared_fog, atmospheric_fog},
     pbr_lighting as lighting,
 };
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::mesh_view_bindings as view_bindings;
 
 
@@ -18,6 +20,7 @@ struct SurfaceGeometryParams {
     texel_count: f32,
 }
 
+@if(!PREPASS_PIPELINE)
 fn foliage_normal(normal: vec3<f32>, ground: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
     // A degenerate or NaN blade normal falls back to the ground's.
     let own = select(ground, normalize(normal), dot(normal, normal) > 1e-8);
@@ -55,6 +58,7 @@ fn surface_geometry_normal(heightmap: texture_2d<f32>, params: SurfaceGeometryPa
 const MOST_SUNS: u32 = 4u;
 
 // The shadow each directional light casts on this point, fetched once.
+@if(!PREPASS_PIPELINE)
 fn sun_shadows(input: PbrInput) -> array<f32, 4> {
     var shadows = array<f32, 4>(1.0, 1.0, 1.0, 1.0);
     if ((input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u) {
@@ -73,6 +77,7 @@ fn sun_shadows(input: PbrInput) -> array<f32, 4> {
 }
 
 // The direct light the suns' shadows take away from `input`, lit unshadowed.
+@if(!PREPASS_PIPELINE)
 fn shaded_out(input: PbrInput, shadows: array<f32, 4>) -> vec3<f32> {
     let perceptual_roughness = input.material.perceptual_roughness;
     let NdotV = max(dot(input.N, input.V), 0.0001);
@@ -118,6 +123,7 @@ fn shaded_out(input: PbrInput, shadows: array<f32, 4>) -> vec3<f32> {
 
 // The suns' shadows on a plant: the view's own filter in the nearest cascade,
 // one hardware comparison tap past it.
+@if(!PREPASS_PIPELINE)
 fn plant_shadows(input: PbrInput) -> array<f32, 4> {
     var shadows = array<f32, 4>(1.0, 1.0, 1.0, 1.0);
     if ((input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u) {
@@ -155,6 +161,7 @@ fn plant_shadows(input: PbrInput) -> array<f32, 4> {
 
 // The main pass's post-lighting for a plant: distance fog lit by the suns
 // through the shadows already fetched, then the rest as the main pass does it.
+@if(!PREPASS_PIPELINE)
 fn plant_post(input: PbrInput, color: vec4<f32>, shadows: array<f32, 4>) -> vec4<f32> {
     var output = color;
     @if((DISTANCE_FOG))
@@ -192,6 +199,7 @@ fn plant_post(input: PbrInput, color: vec4<f32>, shadows: array<f32, 4>) -> vec4
 }
 
 // A plant lit and post-processed with one shadow lookup per sun.
+@if(!PREPASS_PIPELINE)
 fn plant_lighting(input: PbrInput) -> vec4<f32> {
     let shadows = plant_shadows(input);
     return plant_post(input, lit_under(input, shadows) + back_light(input), shadows);
@@ -200,6 +208,7 @@ fn plant_lighting(input: PbrInput) -> vec4<f32> {
 // Light through a thin leaf from behind, unshadowed: Bevy's diffuse
 // transmission, or with GRASS_CHEAP_BACKLIGHT the view-dependent lobe of
 // Barré-Brisebois 2011 around the light's direction.
+@if(!PREPASS_PIPELINE)
 fn back_light(input: PbrInput) -> vec4<f32> {
     @if((GRASS_CHEAP_BACKLIGHT))
     let transmit = input.material.base_color.rgb * input.material.diffuse_transmission;
@@ -219,6 +228,7 @@ fn back_light(input: PbrInput) -> vec4<f32> {
 
 // `apply_pbr_lighting` with shadows the caller fetched: lit unshadowed, less
 // what the shadows take.
+@if(!PREPASS_PIPELINE)
 fn lit_under(input: PbrInput, shadows: array<f32, 4>) -> vec4<f32> {
     var open = input;
     open.flags = input.flags & ~MESH_FLAGS_SHADOW_RECEIVER_BIT;
@@ -226,16 +236,19 @@ fn lit_under(input: PbrInput, shadows: array<f32, 4>) -> vec4<f32> {
         - vec4<f32>(shaded_out(input, shadows) * view_bindings::view.exposure, 0.0);
 }
 
+@if(!PREPASS_PIPELINE)
 fn surface_lighting(input: PbrInput, canopy: f32) -> vec4<f32> {
     return surface_lighting_under(input, canopy, sun_shadows(input));
 }
 
 // A canopy of plants lit and post-processed with one shadow lookup per sun.
+@if(!PREPASS_PIPELINE)
 fn canopy_lighting(input: PbrInput, canopy: f32) -> vec4<f32> {
     let shadows = plant_shadows(input);
     return plant_post(input, surface_lighting_under(input, canopy, shadows) + back_light(input), shadows);
 }
 
+@if(!PREPASS_PIPELINE)
 fn surface_lighting_under(input: PbrInput, canopy: f32, shadows: array<f32, 4>) -> vec4<f32> {
     // The side lobes stand for lit blade flanks. A low sun rakes across a
     // sward and its blades shade the ground between them, so the lobes fade
@@ -293,13 +306,24 @@ fn surface_relief(world_xz: vec2<f32>, normal: vec3<f32>, footprint: f32) -> vec
     let dx = surface_noise(p + vec2<f32>(0.1, 0.0)) - surface_noise(p - vec2<f32>(0.1, 0.0));
     let dz = surface_noise(p + vec2<f32>(0.0, 0.1)) - surface_noise(p - vec2<f32>(0.0, 0.1));
     let resolved = 1.0 - smoothstep(0.03, 0.22, footprint);
+
+    // Second fine clod/grit octave visible up close around tyres and tracks.
+    let fine_cell = 0.048;
+    let pf = world_xz / fine_cell + vec2<f32>(17.3, -9.1);
+    let fdx = surface_noise(pf + vec2<f32>(0.15, 0.0)) - surface_noise(pf - vec2<f32>(0.15, 0.0));
+    let fdz = surface_noise(pf + vec2<f32>(0.0, 0.15)) - surface_noise(pf - vec2<f32>(0.0, 0.15));
+    let fine_resolved = 1.0 - smoothstep(0.012, 0.085, footprint);
+
     // Bumps a raking sun would light as grain flatten as it drops.
-    var sun_height = 1.0;
+    var sun_height = 0.7;
+@if(!PREPASS_PIPELINE)
     if (lights.n_directional_lights > 0u) {
         sun_height = max(lights.directional_lights[0].direction_to_light.y, 0.0);
     }
     let raked = mix(0.35, 1.0, smoothstep(0.1, 0.7, sun_height));
-    return normalize(normal + vec3<f32>(-dx, 0.0, -dz) * (0.7 * resolved * raked));
+    let slope = vec3<f32>(-dx, 0.0, -dz) * (1.15 * resolved)
+        + vec3<f32>(-fdx, 0.0, -fdz) * (0.95 * fine_resolved);
+    return normalize(normal + slope * raked);
 }
 
 fn fiber_stamp(world_xz: vec2<f32>, size: f32, width: f32, footprint: f32, seed: f32) -> f32 {
