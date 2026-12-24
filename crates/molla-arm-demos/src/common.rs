@@ -34,6 +34,7 @@ pub fn z_up_to_y_up_transform(tf: MTransform, world_offset: Vec3) -> Transform {
 }
 
 /// Spawn a USD/USDA file via `usd_bevy` at `root_transform`.
+#[allow(dead_code)]
 pub fn spawn_usd_stage(
     commands: &mut Commands,
     scenes: &mut Assets<UsdScene>,

@@ -16,13 +16,31 @@ path = "src/franka_arm.rs"
 name = "franka_swarm"
 path = "src/franka_swarm.rs"
 
+[[bin]]
+name = "franka_contacts_swarm"
+path = "src/franka_contacts_swarm.rs"
+
+[[bin]]
+name = "convex_cones_demo"
+path = "src/convex_cones_demo.rs"
+
+[[bin]]
+name = "tendon_pulley_demo"
+path = "src/tendon_pulley_demo.rs"
+
+[[bin]]
+name = "apple_suction_demo"
+path = "src/apple_suction_demo.rs"
+
 [dependencies]
 bevy.workspace = true
 usd_bevy.workspace = true
 openusd.workspace = true
-molla-core = { path = "../../vendor/molla/crates/molla-core", features = ["gpu"] }
-molla-math = { path = "../../vendor/molla/crates/molla-math" }
-molla-compute = { path = "../../vendor/molla/crates/molla-compute", features = ["gpu"] }
-molla-geometry = { path = "../../vendor/molla/crates/molla-geometry", features = ["gpu"] }
-molla-sim = { path = "../../vendor/molla/crates/molla-sim", features = ["gpu"] }
-molla-solvers = { path = "../../vendor/molla/crates/molla-solvers", features = ["gpu"] }
+molla-actuators = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-core = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-kernels = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-math = { git = "https://github.com/bresilla/molla", branch = "main" }
+molla-compute = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-geometry = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-sim = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
+molla-solvers = { git = "https://github.com/bresilla/molla", branch = "main", features = ["gpu"] }
