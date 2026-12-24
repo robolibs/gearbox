@@ -757,7 +757,7 @@ class SensorStream:
     datapod `type_hash`, and reassembles chunked LiDAR sweeps and camera frames.
     """
 
-    def __init__(self, gb: "Gearbox", peer: str, topic: str, link: str):
+    def __init__(self, gb: "Gearbox", peer: str, topic: str, link: str, camera_channels: frozenset[int] | None = None):
         self.topic = topic
         self.link = link
         self._sub = gb.subscribe(peer, topic)
@@ -767,6 +767,7 @@ class SensorStream:
         self._lidar_hits = 0
         self._lidar_received = 0
         self._cam_bufs: dict[int, tuple[int, int, int, bytearray, int]] = {}
+        self._camera_channels = camera_channels
 
     def close(self) -> None:
         self._sub = None
@@ -899,7 +900,7 @@ class SensorStream:
             _link_index, w, h, row_offset, rows, channel, _stamp_ms, sample,
             data_off, data_len, props_off, props_len,
         ) = _CAM_HEADER.unpack_from(mv, 0)
-        if w == 0 or h == 0:
+        if w == 0 or h == 0 or (self._camera_channels is not None and channel not in self._camera_channels):
             return None
         row_bytes = w * 4
         entry = self._cam_bufs.get(channel)
@@ -985,7 +986,7 @@ class SensorStream:
 
     def _push_camera(self, chunk: CameraFrame) -> CameraImage | None:
         w, h = chunk.width, chunk.height
-        if w == 0 or h == 0:
+        if w == 0 or h == 0 or (self._camera_channels is not None and chunk.channel not in self._camera_channels):
             return None
         row_bytes = w * 4
         entry = self._cam_bufs.get(chunk.channel)
@@ -1321,20 +1322,29 @@ class Gearbox:
 
     def machine(self, namespace: str, timeout: float = 30.0, listing: list[dict[str, str]] | None = None) -> "Machine":
         """The machine `namespace`, looked up in `listing` (a `machines()` read
-        another client made) before asking the host."""
+        another client made) before polling the host, retrying transport timeouts."""
         if namespace in self._machines:
             return self._machines[namespace]
-        deadline = time.time() + timeout
-        while True:
-            for m in listing if listing is not None else self.machines():
+        deadline = time.monotonic() + timeout
+        first, last_timeout = True, None
+        while first or time.monotonic() < deadline:
+            first = False
+            try:
+                rows = listing if listing is not None else self.machines()
+            except RuntimeError as error:
+                if "timed out" not in str(error).lower():
+                    raise
+                last_timeout, rows = error, []
+            for m in rows:
                 if m.get("machine_id") == namespace and m.get("addr"):
                     machine = Machine(self, namespace, m["addr"], m.get("did", ""))
                     self._machines[namespace] = machine
                     return machine
-            if time.time() > deadline:
-                raise RuntimeError(f"machine `{namespace}` did not appear within {timeout:.0f}s")
             listing = None
-            time.sleep(0.2)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.2, remaining))
+        raise RuntimeError(f"machine `{namespace}` did not appear within {timeout:g}s") from last_timeout
 
 
 class EventStream:
@@ -1561,9 +1571,9 @@ class Machine:
         """Authored sensor links (`role == "sensor"`) on this machine."""
         return [l for l in self.links() if l.get("role") == "sensor"]
 
-    def subscribe_sensor(self, link: str) -> SensorStream:
+    def subscribe_sensor(self, link: str, *, camera_channels: frozenset[int] | None = None) -> SensorStream:
         """Subscribe over peerbus shared memory to `/machines/<id>/sensors/<link>`."""
-        return SensorStream(self.gb, self.addr, self._topic(f"sensors/{link}"), link)
+        return SensorStream(self.gb, self.addr, self._topic(f"sensors/{link}"), link, camera_channels)
 
     def state(self, wait: float = 0.0) -> MachineState | None:
         """Latest state sample, or the last one seen when none is pending."""
