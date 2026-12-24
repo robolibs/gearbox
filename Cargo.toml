@@ -93,7 +93,7 @@ libc = "0.2"
 
 gearbox-api     = { path = "crates/gearbox-api", default-features = false }
 gearbox-cli     = { path = "crates/gearbox-cli" }
-mara            = { git = "https://github.com/dave-gray101/mara", rev = "0ba23f4de3971a965d54fbe8cb01deb7b9c76741", package = "mara", default-features = false, features = ["window", "bevy"] }
+mara            = { path = "vendor/mara", default-features = false, features = ["window", "bevy"] }
 egui            = { version = "0.37", default-features = false }
 tracing         = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
