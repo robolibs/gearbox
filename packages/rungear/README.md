@@ -14,6 +14,11 @@ Because Gearbox sensors are demand-driven, closing `rungear` drops its `peerbus`
 
 ## Usage
 
+The default layout stacks the 3D view above a larger RGB camera view, fitted
+to the full image bounds. Use `--layout full`
+to opt into the depth panes and telemetry dashboard. Camera recognition boxes
+remain overlaid on the RGB image in either layout.
+
 Inside `nix develop`:
 
 ```bash

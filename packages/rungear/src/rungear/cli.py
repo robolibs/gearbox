@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--instance", help="Gearbox instance name or DID (default: first live instance)")
     p.add_argument("--machine", action="append", default=[], help="Filter to specific machine id(s) (repeatable)")
     p.add_argument("--sensor", action="append", default=[], help="Filter to specific sensor link(s) (repeatable)")
+    p.add_argument("--layout", choices=("camera-3d", "full"), default="camera-3d",
+                   help="Rerun views: one RGB camera and one 3D view (default), or the full dashboard")
     p.add_argument("--color-by", choices=("height", "range"), default="height", help="LiDAR point coloring (default: height)")
     p.add_argument("--point-radius", type=float, default=0.035, help="LiDAR 3D point radius in metres (default: 0.035)")
     p.add_argument("--no-tf", action="store_true", help="Do not subscribe to /tf dynamic link poses")
@@ -103,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         instance=args.instance,
         machines=set(args.machine),
         sensors=set(args.sensor),
+        layout=args.layout,
         enable_tf=not args.no_tf,
         enable_state=not args.no_state,
         enable_cameras=not args.no_cameras,

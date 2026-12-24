@@ -1,0 +1,219 @@
+diff -ru a/crates/viewer/re_view/src/controls.rs b/crates/viewer/re_view/src/controls.rs
+--- a/crates/viewer/re_view/src/controls.rs
++++ b/crates/viewer/re_view/src/controls.rs
+@@ -12,21 +12,15 @@
+ /// Clicking this button moves the timeline to where the cursor is.
+ pub const MOVE_TIME_CURSOR_BUTTON: PointerButton = PointerButton::Secondary;
+ 
+-/// Which mouse button to drag for panning a 3D view.
+-pub const DRAG_PAN3D_BUTTON: PointerButton = PointerButton::Secondary;
++/// Which mouse button to drag for panning a 3D view over its ground plane.
++pub const DRAG_PAN3D_BUTTON: PointerButton = PointerButton::Middle;
++
++/// With this held, a pan drag lifts what the 3D view orbits instead.
++pub const LIFT3D_MODIFIER: Modifiers = Modifiers::SHIFT;
+ 
+ /// Which mouse button to drag for rotating a 3D view.
+ pub const ROTATE3D_BUTTON: PointerButton = PointerButton::Primary;
+ 
+-/// Which mouse button rolls the camera.
+-pub const ROLL_MOUSE: PointerButton = PointerButton::Middle;
+-
+-/// Which mouse button rolls the camera if the roll modifier is pressed.
+-pub const ROLL_MOUSE_ALT: PointerButton = PointerButton::Primary;
+-
+-/// See [`ROLL_MOUSE_ALT`].
+-pub const ROLL_MOUSE_MODIFIER: Modifiers = Modifiers::ALT;
+-
+ /// Which modifier speeds up the 3D camera movement.
+ pub const SPEED_UP_3D_MODIFIER: Modifiers = Modifiers::SHIFT;
+ 
+diff -ru a/crates/viewer/re_view_spatial/src/eye.rs b/crates/viewer/re_view_spatial/src/eye.rs
+--- a/crates/viewer/re_view_spatial/src/eye.rs
++++ b/crates/viewer/re_view_spatial/src/eye.rs
+@@ -6,8 +6,7 @@
+ use re_sdk_types::blueprint::components::{AngularSpeed, Eye3DKind};
+ use re_sdk_types::components::{LinearSpeed, Position3D, Vector3D};
+ use re_view::controls::{
+-    DRAG_PAN3D_BUTTON, ROLL_MOUSE, ROLL_MOUSE_ALT, ROLL_MOUSE_MODIFIER, ROTATE3D_BUTTON,
+-    RuntimeModifiers, SPEED_UP_3D_MODIFIER,
++    DRAG_PAN3D_BUTTON, LIFT3D_MODIFIER, ROTATE3D_BUTTON, RuntimeModifiers, SPEED_UP_3D_MODIFIER,
+ };
+ use re_viewer_context::{ViewContext, ViewerContext};
+ use re_viewport_blueprint::{ViewProperty, ViewPropertyQueryError};
+@@ -229,6 +228,13 @@
+     /// Avoids zentith/nadir singularity.
+     const MAX_PITCH: f32 = 0.99 * 0.25 * std::f32::consts::TAU;
+ 
++    /// An orbiting eye always looks down at what it orbits, between these.
++    const ORBIT_PITCH_MIN: f32 = -88.0 * std::f32::consts::PI / 180.0;
++    const ORBIT_PITCH_MAX: f32 = -2.0 * std::f32::consts::PI / 180.0;
++
++    /// The least a pan moves per point, right up against what is orbited.
++    const PAN_FLOOR: f32 = 1.0e-4;
++
+     /// Avoids breaking the view by zooming in too far.
+     pub const MIN_ORBIT_DISTANCE: f32 = Eye::PERSPECTIVE_NEAR_PLANE * 2.0;
+ 
+@@ -410,8 +416,12 @@
+         // Apply change in heading:
+         rot = Quat::from_axis_angle(self.up(), -delta.x) * rot;
+ 
+-        // We need to clamp pitch to avoid nadir/zenith singularity:
+-        let new_pitch = (old_pitch - delta.y).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
++        // We need to clamp pitch to avoid nadir/zenith singularity; an orbit stays above the ground:
++        let (lowest, highest) = match self.kind {
++            Eye3DKind::Orbital => (Self::ORBIT_PITCH_MIN, Self::ORBIT_PITCH_MAX),
++            Eye3DKind::FirstPerson => (-Self::MAX_PITCH, Self::MAX_PITCH),
++        };
++        let new_pitch = (old_pitch - delta.y).clamp(lowest, highest);
+         let pitch_delta = new_pitch - old_pitch;
+ 
+         // Apply change in pitch:
+@@ -423,60 +433,45 @@
+         self.apply_rotation_and_radius(rot, radius);
+     }
+ 
+-    /// Rotate around forward axis
+-    fn roll(&mut self, rect: &egui::Rect, pointer_pos: egui::Pos2, delta: egui::Vec2) {
+-        let mut rot = self.rotation();
+-        let radius = self.radius();
+-        // steering-wheel model
+-        let rel = pointer_pos - rect.center();
+-        let delta_angle = delta.rot90().dot(rel) / rel.length_sq();
+-        let rot_delta = Quat::from_rotation_z(delta_angle);
+-
+-        let up_in_view = rot.inverse() * self.eye_up;
+-
+-        rot *= rot_delta;
+-
+-        // Permanently change our up-axis, at least until the user resets the view:
+-        self.eye_up = (rot * up_in_view).normalize_or_zero();
+-
+-        // Prevent numeric drift:
+-        rot = rot.normalize();
+-
+-        self.apply_rotation_and_radius(rot, radius);
++    /// Forward and right along the ground plane (the plane across the up axis).
++    fn ground_axes(&self) -> (Vec3, Vec3) {
++        let up = self.up();
++        let fwd = self.fwd();
++        let ahead = (fwd - up * fwd.dot(up)).normalize_or(up.any_orthonormal_vector());
++        (ahead, ahead.cross(up).normalize_or_zero())
+     }
+ 
+-    /// Given a delta in view-space, translate the eye.
+-    fn translate(&mut self, delta_in_view: egui::Vec2) {
+-        let rot = self.rotation();
+-        let up = rot * Vec3::Y;
+-        let right = rot * -Vec3::X; // TODO(emilk): why do we need a negation here? O.o
+-
+-        let translate = delta_in_view.x * right + delta_in_view.y * up;
+-
+-        self.pos += translate;
+-        self.look_target += translate;
++    /// Moves the eye and what it looks at together, `right` and `ahead` over the ground.
++    fn walk(&mut self, right: f32, ahead: f32) {
++        let (fwd, side) = self.ground_axes();
++        let step = side * right + fwd * ahead;
++        self.pos += step;
++        self.look_target += step;
++    }
++
++    /// How far one point of a drag carries at the depth looked at: what lies under
++    /// the cursor stays under it, close up and far out alike.
++    fn pan_pace(&self, height_points: f32) -> f32 {
++        let fov_y = self.fov_y.unwrap_or(Eye::DEFAULT_FOV_Y);
++        (self.radius() * 2.0 * (fov_y * 0.5).tan() / height_points.at_least(1.0))
++            .at_least(Self::PAN_FLOOR)
+     }
+ 
+     fn handle_drag(&mut self, response: &egui::Response, drag_threshold: f32) {
+         if response.drag_delta().length() > drag_threshold {
+-            let roll = response.dragged_by(ROLL_MOUSE)
+-                || (response.dragged_by(ROLL_MOUSE_ALT)
+-                    && response
+-                        .ctx
+-                        .input(|i| i.modifiers.contains(ROLL_MOUSE_MODIFIER)));
+-            if roll {
+-                if let Some(pointer_pos) = response.ctx.pointer_latest_pos() {
+-                    self.roll(&response.rect, pointer_pos, response.drag_delta());
+-                }
+-            } else if response.dragged_by(ROTATE3D_BUTTON) {
++            if response.dragged_by(ROTATE3D_BUTTON) {
+                 self.rotate(response.drag_delta());
+             } else if response.dragged_by(DRAG_PAN3D_BUTTON) {
+-                // The pan speed is selected to make the panning feel natural for orbit mode,
+-                // but it should probably take FOV and screen size into account
+-                let pan_speed = 0.001 * self.speed;
+-                let delta_in_view = pan_speed as f32 * response.drag_delta();
+-
+-                self.translate(delta_in_view);
++                let delta = response.drag_delta();
++                let pace = self.pan_pace(response.rect.height());
++                if response.ctx.input(|i| i.modifiers.contains(LIFT3D_MODIFIER)) {
++                    let lift = self.up() * (delta.y * pace);
++                    self.pos += lift;
++                    self.look_target += lift;
++                } else {
++                    // The ground follows the cursor, so the eye moves against it.
++                    self.walk(-delta.x * pace, delta.y * pace);
++                }
+             }
+         }
+     }
+@@ -530,19 +525,17 @@
+         egui_ctx.input(|input| {
+             let dt = input.stable_dt.at_most(0.1);
+ 
+-            // X=right, Y=up, Z=back
+-            let mut local_movement = Vec3::ZERO;
+-            local_movement.z -= input.key_down(egui::Key::W) as i32 as f32;
+-            local_movement.z += input.key_down(egui::Key::S) as i32 as f32;
+-            local_movement.x -= input.key_down(egui::Key::A) as i32 as f32;
+-            local_movement.x += input.key_down(egui::Key::D) as i32 as f32;
+-            local_movement.y -= input.key_down(egui::Key::Q) as i32 as f32;
+-            local_movement.y += input.key_down(egui::Key::E) as i32 as f32;
+-            local_movement = local_movement.normalize_or_zero();
+-
+-            let rot = self.rotation();
++            // W/S and A/D over the ground plane, Q/E straight down and up the up axis.
++            let axis = |neg: egui::Key, pos: egui::Key| {
++                input.key_down(pos) as i32 as f32 - input.key_down(neg) as i32 as f32
++            };
++            let (ahead, side) = self.ground_axes();
++            let local_movement = (ahead * axis(egui::Key::S, egui::Key::W)
++                + side * axis(egui::Key::A, egui::Key::D)
++                + self.up() * axis(egui::Key::Q, egui::Key::E))
++            .normalize_or_zero();
+ 
+-            let world_movement = rot * (self.speed as f32 * local_movement);
++            let world_movement = self.speed as f32 * local_movement;
+ 
+             // If input is zero, don't continue moving with velocity. Since we're no longer interacting
+             // we don't want to continue writing to blueprint and creating undo points.
+diff -ru a/crates/viewer/re_view_spatial/src/ui_3d.rs b/crates/viewer/re_view_spatial/src/ui_3d.rs
+--- a/crates/viewer/re_view_spatial/src/ui_3d.rs
++++ b/crates/viewer/re_view_spatial/src/ui_3d.rs
+@@ -14,8 +14,8 @@
+ use re_tf::{image_view_coordinates, query_view_coordinates_at_closest_ancestor};
+ use re_ui::{ContextExt as _, Help, IconText, MouseButtonText, UiExt as _, icons};
+ use re_view::controls::{
+-    DRAG_PAN3D_BUTTON, ROLL_MOUSE_ALT, ROLL_MOUSE_MODIFIER, ROTATE3D_BUTTON, RuntimeModifiers,
+-    SPEED_UP_3D_MODIFIER, TRACKED_OBJECT_RESTORE_KEY,
++    DRAG_PAN3D_BUTTON, LIFT3D_MODIFIER, ROTATE3D_BUTTON, RuntimeModifiers, SPEED_UP_3D_MODIFIER,
++    TRACKED_OBJECT_RESTORE_KEY,
+ };
+ use re_viewer_context::{
+     Item, ItemContext, ViewClassExt as _, ViewContext, ViewQuery, ViewSystemExecutionError,
+@@ -90,8 +90,8 @@
+         .control("Zoom", icons::SCROLL)
+         .control("Rotate", (MouseButtonText(ROTATE3D_BUTTON), "+", "drag"))
+         .control(
+-            "Roll",
+-            IconText::from_modifiers_and(os, ROLL_MOUSE_MODIFIER, MouseButtonText(ROLL_MOUSE_ALT)),
++            "Lift",
++            IconText::from_modifiers_and(os, LIFT3D_MODIFIER, MouseButtonText(DRAG_PAN3D_BUTTON)),
+         )
+         .control("Navigate", ("WASD", "/", "QE"))
+         .control(

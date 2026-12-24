@@ -64,6 +64,12 @@
           ln -s ${nixVulkanTarget} $out/bin/nixVulkan
         '';
 
+        # rerun with gearbox's 3D camera: left drag orbits (above the ground), middle drag pans
+        # over the ground, Shift+middle lifts, WASD/QE move over the ground and up/down; no roll.
+        rerunGearbox = pkgs.rerun.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [ ./packages/rerun/gearbox-camera.patch ];
+        });
+
         guiLibs = with pkgs; [
           alsa-lib
           udev
@@ -88,6 +94,8 @@
             pkgs.pkg-config
             pkgs.trunk
             pkgs.maturin
+            # Before the Python env: its rerun-sdk ships a `rerun` script that cannot start a viewer.
+            rerunGearbox
             (pkgs.python3.withPackages (ps: with ps; [
               fonttools
               brotli
@@ -96,7 +104,6 @@
               zenoh
               rerun-sdk
             ]))
-            pkgs.rerun
 
             nixGLAlias
             nixVulkanAlias

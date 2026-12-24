@@ -66,6 +66,18 @@ def _build_turbo_lut() -> np.ndarray:
 _TURBO_LUT = _build_turbo_lut()
 
 
+def camera_world_blueprint(origin: str, name: str, width: int = 1280, height: int = 720,
+                           *, show_camera_in_3d: bool = True):
+    world_contents = ["$origin/**"]
+    if not show_camera_in_3d:
+        world_contents.append(f"- /{origin.strip('/')}/**")
+    return rrb.Blueprint(rrb.Vertical(
+        rrb.Spatial3DView(name="3D view", origin="world", contents=world_contents),
+        rrb.Spatial2DView(name=name, origin=origin,
+            visual_bounds=rrb.VisualBounds2D(x_range=[0,width], y_range=[0,height])),
+        row_shares=[1,2]), collapse_panels=True, auto_layout=False, auto_views=False)
+
+
 @dataclass
 class RungearConfig:
     instance: str | None = None
@@ -79,6 +91,7 @@ class RungearConfig:
     lidar_point_radius: float = 0.035
     discovery_interval_s: float = 2.0
     trajectory_max_points: int = 600
+    layout: str = "camera-3d"
 
 
 class _MachineBinding:
@@ -93,6 +106,7 @@ class _MachineBinding:
         self.sensor_streams: dict[str, SensorStream] = {}
         self.sensor_kinds: dict[str, str] = {}
         self.pinhole_logged: set[tuple[str, int, int]] = set()
+        self.camera_sizes: dict[str, tuple[int, int]] = {}
         self.series_styled: set[str] = set()
         self.trajectory: collections.deque[list[float]] = collections.deque(maxlen=cfg.trajectory_max_points)
         self.last_sim_time_s: float | None = None
@@ -261,6 +275,7 @@ class RungearBridge:
         for mid in sorted(self.bindings):
             b = self.bindings[mid]
             kinds = tuple(sorted(f"{k}:{v}" for k, v in b.sensor_kinds.items()))
+            kinds += tuple(sorted(f"size:{k}:{v}" for k,v in b.camera_sizes.items()))
             sig_items.append((mid, kinds))
             for link, kind in sorted(b.sensor_kinds.items()):
                 if kind == "camera":
@@ -280,6 +295,18 @@ class RungearBridge:
         if sig == self._blueprint_sig or not self.bindings:
             return
         self._blueprint_sig = sig
+
+        if self.cfg.layout == "camera-3d":
+            if cam_entries:
+                label, color_origin, _ = cam_entries[0]
+                mid,link = label.split("/",1)
+                width,height = self.bindings[mid].camera_sizes.get(link,(1280,720))
+                blueprint = camera_world_blueprint(f"{color_origin}/color",f"{label} RGB",width,height)
+            else:
+                blueprint = rrb.Blueprint(rrb.Spatial3DView(name="3D view",origin="world"),
+                    collapse_panels=True,auto_layout=False,auto_views=False)
+            rr.send_blueprint(blueprint)
+            return
 
         right_views = []
         for label, color_origin, depth_origin in cam_entries[:4]:
@@ -381,6 +408,11 @@ class RungearBridge:
                     if latest_cam_idx.get(payload.channel) != idx:
                         continue
                 prev_kind = b.sensor_kinds.get(link)
+                if kind == "camera" and isinstance(payload,CameraImage) and payload.channel == CAMERA_COLOR:
+                    size = (payload.width,payload.height)
+                    if b.camera_sizes.get(link) != size:
+                        b.camera_sizes[link] = size
+                        blueprint_dirty = True
                 logged_kind = self._log_sensor(b, link, kind, payload)
                 if logged_kind and logged_kind != prev_kind:
                     b.sensor_kinds[link] = logged_kind
@@ -411,7 +443,8 @@ class RungearBridge:
                             f"world/{b.id}_trajectory",
                             rr.LineStrips3D([list(b.trajectory)], colors=[[86, 180, 233]], radii=[0.04]),
                         )
-                rr.log(f"telemetry/{b.id}/state/speed_mps", rr.Scalars(st.linear_speed))
+                if self.cfg.layout == "full":
+                    rr.log(f"telemetry/{b.id}/state/speed_mps", rr.Scalars(st.linear_speed))
 
         if blueprint_dirty:
             self._maybe_send_blueprint()
@@ -479,8 +512,9 @@ class RungearBridge:
                 )
             if payload.channel == CAMERA_COLOR:
                 rgba = np.frombuffer(payload.data, dtype=np.uint8).reshape((payload.height, payload.width, 4))
-                rr.log(f"{entity}/color", rr.Image(rgba, color_model="RGBA"))
-            elif payload.channel == CAMERA_DEPTH:
+                rgb = np.ascontiguousarray(rgba[:, :, :3])
+                rr.log(f"{entity}/color", rr.Image(rgb, color_model="RGB"))
+            elif payload.channel == CAMERA_DEPTH and self.cfg.layout == "full":
                 depths = np.frombuffer(payload.data, dtype="<f4").reshape((payload.height, payload.width))
                 sample = depths[::8, ::8]
                 valid_sample = sample[np.isfinite(sample) & (sample > 0.0)]
