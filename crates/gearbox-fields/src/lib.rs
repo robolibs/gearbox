@@ -17,6 +17,7 @@ mod host;
 mod layout;
 mod profile;
 mod render;
+mod reset;
 mod runtime;
 mod sieve;
 mod textures;
@@ -35,6 +36,7 @@ pub use host::{
 pub use layout::{FieldBounds, FieldLayout, Hollows, ReliefSpec};
 pub use render::NoVegetation;
 pub use runtime::{CoverPending, heightmap_image};
+pub use reset::reset_field_interactions;
 pub use profile::{
     FieldProfile, FieldProfiles, GroundSurface, MaterialSurface, SurfaceGeometry,
     SurfaceGeometryParams, VegetationLayer, WheelMapParams, WheelResponse,
@@ -47,6 +49,9 @@ use bevy::render::extract_resource::ExtractResourcePlugin;
 /// terrain updates.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CoverUpdates;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FieldInteractionUpdates;
 
 /// The layout of the covers and how thickly the two bundled ones grow.
 pub struct FieldsPlugin {
@@ -99,10 +104,12 @@ impl Plugin for FieldsPlugin {
             .init_resource::<CoverTerrainRoots>()
             .init_resource::<tillage::ToolContacts>()
             .init_resource::<tillage::WorkedCells>()
+            .init_resource::<reset::FieldResetEpoch>()
+            .add_plugins(ExtractResourcePlugin::<reset::FieldResetEpoch>::default())
             .add_plugins(ExtractResourcePlugin::<contacts::WheelContacts>::default())
             .add_plugins(ExtractResourcePlugin::<tillage::ToolContacts>::default())
             .add_systems(First, (contacts::begin_wheel_contacts, tillage::begin_tool_contacts))
-            .add_systems(bevy::prelude::PostUpdate, contacts::keep_wheel_trails)
+            .add_systems(bevy::prelude::PostUpdate, contacts::keep_wheel_trails.in_set(FieldInteractionUpdates))
             .add_systems(Update, (textures::prepare_textures, render::sync_wind))
             .add_plugins((
                 clumps::ClumpsPlugin,
@@ -125,6 +132,7 @@ impl Plugin for FieldsPlugin {
                 PostUpdate,
                 (tillage::keep_worked_cells, runtime::stream_vegetation)
                     .chain()
+                    .in_set(FieldInteractionUpdates)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),

@@ -212,7 +212,7 @@ impl Plugin for VegetationPlugin {
                 (
                     queue_vegetation.in_set(RenderSystems::QueueMeshes),
                     prepare_vegetation_uniforms.in_set(RenderSystems::PrepareResources),
-                    (carry_wheel_tracks, stamp_wheel_contacts, stamp_tool_contacts)
+                    (super::reset::reset_gpu_fields, carry_wheel_tracks, stamp_wheel_contacts, stamp_tool_contacts)
                         .chain()
                         .in_set(RenderSystems::PrepareResources),
                     prepare_vegetation_bind_group.in_set(RenderSystems::PrepareBindGroups),
@@ -606,6 +606,8 @@ const SWEEP_GAP_M: f32 = 1.5;
 /// what it already holds by `trample::merged`.
 fn stamp_wheel_contacts(
     fields: Res<RenderFields>,
+    epoch: Res<super::reset::FieldResetEpoch>,
+    mut seen_epoch: Local<u64>,
     contacts: Option<Res<WheelContacts>>,
     images: Res<RenderAssets<GpuImage>>,
     render_queue: Res<RenderQueue>,
@@ -613,6 +615,11 @@ fn stamp_wheel_contacts(
     mut last: Local<HashMap<u64, (Vec2, f32)>>,
     mut stamped: Local<bevy::platform::collections::HashSet<Entity>>,
 ) {
+    if *seen_epoch != epoch.0 {
+        *seen_epoch = epoch.0;
+        last.clear();
+        stamped.clear();
+    }
     stamped.retain(|entity| fields.0.contains_key(entity));
     let Some(contacts) = contacts else {
         return;
@@ -717,11 +724,17 @@ fn stamp_wheel_contacts(
 /// frame's patches go up as one rectangle however many parts made them.
 fn stamp_tool_contacts(
     fields: Res<RenderFields>,
+    epoch: Res<super::reset::FieldResetEpoch>,
+    mut seen_epoch: Local<u64>,
     contacts: Option<Res<super::tillage::ToolContacts>>,
     images: Res<RenderAssets<GpuImage>>,
     render_queue: Res<RenderQueue>,
     mut mirrors: Local<HashMap<AssetId<Image>, Vec<[u16; 4]>>>,
 ) {
+    if *seen_epoch != epoch.0 {
+        *seen_epoch = epoch.0;
+        mirrors.clear();
+    }
     mirrors.retain(|id, _| fields.0.values().any(|field| field.work.id() == *id));
     let Some(contacts) = contacts else {
         return;
@@ -1084,12 +1097,18 @@ impl<P: PhaseItem> RenderCommand<P> for DrawBlades {
 /// shared part of each old map is copied into the new one, texel for texel.
 fn carry_wheel_tracks(
     fields: Res<RenderFields>,
+    epoch: Res<super::reset::FieldResetEpoch>,
+    mut seen_epoch: Local<u64>,
     images: Res<RenderAssets<GpuImage>>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
     mut mirrors: ResMut<TrampleMirrors>,
     mut carried: Local<bevy::platform::collections::HashSet<Entity>>,
 ) {
+    if *seen_epoch != epoch.0 {
+        *seen_epoch = epoch.0;
+        carried.clear();
+    }
     carried.retain(|entity| fields.0.contains_key(entity));
     if fields.1.fields.is_empty() {
         return;
