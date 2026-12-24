@@ -55,12 +55,13 @@ pub fn tab(world: &mut World, ctx: &PaneCtx) -> Tab {
     let selection = world.resource::<Selection>().root();
     let paused = !world.resource::<gearbox_api::PhysicsActive>().0;
     let objects = objects(world);
-    let count = objects.len();
+    let ares = crate::ares::status(world).is_some();
+    let count = objects.len() + usize::from(ares);
 
     // Objects: one row each, sized to the rows rather than the shelf.
     let list_pod = pid(P, "objects", 1);
     let list = if objects.is_empty() {
-        Pod::new(list_pod).with_readout("objects", "nothing loaded")
+        Pod::new(list_pod).with_readout("objects", if ares { "Ares Greenhouse · Farm tab" } else { "nothing loaded" })
     } else {
         ctx.sync_list_memory(
             list_pod,
@@ -80,12 +81,13 @@ pub fn tab(world: &mut World, ctx: &PaneCtx) -> Tab {
             .resizable()
             .with_hybrid_select_list(labels, Some(trailing), accent)
     };
-    let objects_pods = vec![
-        Pod::new(pid(P, "objects", 0))
-            .with_button("Load USD…", accent)
-            .with_button("Reload", accent),
-        list,
-    ];
+    let mut loads = Pod::new(pid(P, "objects", 0))
+        .with_button("Load USD…", accent)
+        .with_button("Reload", accent);
+    if ares && !objects.is_empty() {
+        loads = loads.with_readout("scenario", "Ares Greenhouse · Farm tab");
+    }
+    let objects_pods = vec![loads, list];
     let selected_visible = selection
         .and_then(|s| objects.iter().find(|o| o.entity == s))
         .is_none_or(|o| o.visible);

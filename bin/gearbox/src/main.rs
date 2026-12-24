@@ -17,6 +17,7 @@
 )]
 
 mod app;
+mod ares;
 mod attach;
 mod controller;
 mod devices;
@@ -79,8 +80,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.is_empty() {
         args.remove(0);
     }
-    let (planet, args) = launch_planet(args)?;
+    let (planet, args, ares) = parse_launch_options(args, gearbox_globe::Body::from_env)?;
     unsafe { std::env::set_var("GEARBOX_PLANET", planet.name()); }
+    if ares {
+        unsafe { std::env::set_var("GEARBOX_SCENARIO", "ares"); }
+    }
     let cli_paths: Vec<std::path::PathBuf> = args
         .iter()
         .map(|s| {
@@ -111,12 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-fn launch_planet(args: Vec<String>) -> Result<(gearbox_globe::Body, Vec<String>), String> {
-    parse_launch_planet(args, gearbox_globe::Body::from_env)
-}
-
-fn parse_launch_planet(args: Vec<String>, fallback: impl FnOnce() -> Result<gearbox_globe::Body, String>) -> Result<(gearbox_globe::Body, Vec<String>), String> {
+fn parse_launch_options(args: Vec<String>, fallback: impl FnOnce() -> Result<gearbox_globe::Body, String>) -> Result<(gearbox_globe::Body, Vec<String>, bool), String> {
     let mut body = None;
+    let mut ares = false;
     let mut paths = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -127,19 +128,51 @@ fn parse_launch_planet(args: Vec<String>, fallback: impl FnOnce() -> Result<gear
             body = Some(args.next().ok_or("--planet requires earth, mars or moon")?.parse()?);
         } else if let Some(value) = arg.strip_prefix("--planet=") {
             body = Some(value.parse()?);
+        } else if arg == "--scenario" || arg.starts_with("--scenario=") {
+            let scenario = if arg == "--scenario" {
+                args.next().ok_or("--scenario requires ares")?
+            } else {
+                arg.trim_start_matches("--scenario=").to_owned()
+            };
+            if scenario != "ares" {
+                return Err(format!("unknown scenario {scenario:?}; use --scenario ares"));
+            }
+            ares = true;
         } else if arg.starts_with('-') {
-            return Err(format!("unknown launch option {arg:?}; use --planet earth|mars|moon [USD ...]"));
+            return Err(format!("unknown launch option {arg:?}; use --planet earth|mars|moon or --scenario ares [USD ...]"));
         } else {
             paths.push(arg);
         }
     }
-    Ok((body.map(Ok).unwrap_or_else(fallback)?, paths))
+    let planet = if ares {
+        if body.is_some_and(|body| body != gearbox_globe::Body::Mars) {
+            return Err("the Ares scenario requires Mars".into());
+        }
+        gearbox_globe::Body::Mars
+    } else {
+        body.map(Ok).unwrap_or_else(fallback)?
+    };
+    Ok((planet, paths, ares))
 }
 
 #[cfg(test)]
 mod planet_tests {
     use super::*;
     use gearbox_globe::Body;
+
+    fn parse_launch_planet(args: Vec<String>, fallback: impl FnOnce() -> Result<Body, String>) -> Result<(Body, Vec<String>), String> {
+        parse_launch_options(args, fallback).map(|(body, paths, _)| (body, paths))
+    }
+
+    #[test]
+    fn ares_selects_mars_and_respects_the_argument_separator() {
+        let (body, paths, ares) = parse_launch_options(
+            vec!["--scenario=ares".into(), "--".into(), "--planet=earth".into()],
+            || Ok(Body::Earth),
+        ).unwrap();
+        assert_eq!((body, paths, ares), (Body::Mars, vec!["--planet=earth".to_owned()], true));
+        assert!(parse_launch_options(vec!["--scenario=ares".into(), "--planet=earth".into()], || Ok(Body::Mars)).is_err());
+    }
 
     #[test]
     fn direct_planet_flag_overrides_environment_and_preserves_paths() {

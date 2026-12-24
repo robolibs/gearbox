@@ -4,21 +4,63 @@
 use bevy::prelude::*;
 use mara::ui::mara_core;
 use mara_core::container::{Tab, TabContainer};
-use mara_core::pod::Pod;
+use mara_core::pod::{Pod, PodResponse};
+use mara_core::vocab::Id as MaraId;
+use std::collections::HashMap;
 
-use super::{PaneCtx, cid, pid};
+use super::{PaneCtx, button_clicked, cid, pid};
+use crate::ares::{self, AccessTour, Action, AresState};
 use crate::greenhouse::{Greenhouse, RoomCount, RoomTally};
 use crate::host::PANE_FARM as P;
 
 /// Crops listed in the store, the ones held most of by food energy first.
 const STORE_ROWS: usize = 6;
+const FARM_ICON: &str = "leaf-two";
 
-pub fn tab(world: &World, _ctx: &PaneCtx) -> Tab {
+fn ares_pods(world: &World, ctx: &PaneCtx) -> Vec<Pod> {
+    let panel = Pod::new(pid(P, "ares", 0));
+    if let Some(status) = ares::status(world) {
+        let m = status.mission;
+        let farm = &m.farm;
+        let job = m.active().map_or_else(
+            || m.access_active().map_or("idle", |route| route.name()),
+            |job| job.name(),
+        );
+        let panel = panel
+            .with_readout("Ares", status.error.unwrap_or(if status.ready { job } else { "loading USD" }))
+            .with_readout("motion", format!("{:.28}", m.motion.pose.phase))
+            .with_readout("habitat", format!("sol {:.2} · {:.1} kPa", farm.sol, farm.house.rooms[0].air.pressure_kpa))
+            .with_readout("tank / produce", format!("{:.0} L · {:.2} kg", farm.house.tanks[0].water_l, farm.counts.delivered_kg))
+            .with_readout("handoffs / head failovers", format!("{} · {}", m.motion.handoffs, m.drive.failovers))
+            .with_readout("clearance holds", m.rejected_routes.to_string())
+            .with_button("Frame greenhouse", ctx.accent)
+            .with_button(if status.cutaway { "Close cutaway" } else { "Open cutaway" }, ctx.accent)
+            .with_button("Pump fault", ctx.accent)
+            .with_button("Cut active head", ctx.accent)
+            .with_button("Restore heads", ctx.accent);
+        let routes = AccessTour::ALL.into_iter().chain(AccessTour::EXTRA).fold(Pod::new(pid(P, "ares", 1))
+            .with_readout("inspection", "queue a route"), |pod, route| {
+            pod.with_button(route.name(), ctx.accent)
+        });
+        return vec![panel, routes];
+    }
+    if gearbox_globe::Body::active() != gearbox_globe::Body::Mars || !world.contains_resource::<AresState>() {
+        return Vec::new();
+    }
+    let message = world.resource::<AresState>().error.as_deref().unwrap_or("robot-managed greenhouse");
+    vec![panel.with_readout("Ares", message).with_button("Load Ares greenhouse", ctx.accent)]
+}
+
+pub fn tab(world: &World, ctx: &PaneCtx) -> Tab {
     let greenhouse = world.resource::<Greenhouse>();
     let house = &greenhouse.house;
+    let ares = ares_pods(world, ctx);
     if greenhouse.is_empty() {
+        if !ares.is_empty() {
+            return Tab::new(cid(P, "farm"), "Farm", FARM_ICON).pods(ares);
+        }
         let none = Pod::new(pid(P, "food", 0)).with_readout("farm", "no greenhouse in this world");
-        return Tab::new(cid(P, "farm"), "Farm", "sprout").pods(vec![none]);
+        return Tab::new(cid(P, "farm"), "Farm", FARM_ICON).pods(vec![none]);
     }
     let store = &house.store;
     let mut food = Pod::new(pid(P, "food", 0))
@@ -68,9 +110,32 @@ pub fn tab(world: &World, _ctx: &PaneCtx) -> Tab {
         })
         .collect();
 
-    Tab::new(cid(P, "farm"), "Farm", "sprout").containers(vec![
+    Tab::new(cid(P, "farm"), "Farm", FARM_ICON).pods(ares).containers(vec![
         TabContainer::new(cid(P, "food"), "Food", "food-apple", vec![food]),
         TabContainer::new(cid(P, "power"), "Power", "flash", vec![power_pod]),
         TabContainer::new(cid(P, "rooms"), "Rooms", "home-thermometer", rooms),
     ])
+}
+
+pub fn apply(responses: &HashMap<MaraId, Vec<PodResponse>>, world: &mut World) {
+    let id = cid(P, "farm");
+    if ares::status(world).is_none() {
+        if button_clicked(responses, id, 0, 0) {
+            ares::begin(world);
+        }
+        return;
+    }
+    if button_clicked(responses, id, 0, 0) {
+        ares::focus(world);
+    }
+    for (i, action) in [Action::Cutaway, Action::Pump, Action::CutComputer, Action::RestoreComputer].into_iter().enumerate() {
+        if button_clicked(responses, id, 0, i + 1) {
+            ares::dispatch(world, action);
+        }
+    }
+    for (i, route) in AccessTour::ALL.into_iter().chain(AccessTour::EXTRA).enumerate() {
+        if button_clicked(responses, id, 1, i) {
+            ares::dispatch(world, Action::Route(route));
+        }
+    }
 }

@@ -298,6 +298,7 @@ impl WindowApp for GearboxApp {
         panes::scene::apply(&responses, world, &ctx);
         panes::view::apply(&responses, world, &ctx);
         panes::environment::apply(&responses, world, &ctx);
+        panes::farm::apply(&responses, world);
         panes::capture::apply(&responses, world, &ctx);
         panes::controls::apply(&responses, world, &ctx);
         panes::shortcuts::apply(&responses, world, &ctx);

@@ -93,6 +93,9 @@ pub fn configure(app: &mut App, cli_paths: Vec<PathBuf>, wireframe_supported: bo
         .add_plugins(terrain::TerrainPlugin)
         .add_plugins(crate::planet_rocks::PlanetRocksPlugin)
         .add_plugins(crate::greenhouse::GreenhousePlugin)
+        .add_plugins(crate::ares::AresPlugin {
+            launch: std::env::var("GEARBOX_SCENARIO").as_deref() == Ok("ares"),
+        })
         .configure_sets(
             Update,
             gearbox_fields::CoverUpdates.after(terrain::TerrainUpdates),
