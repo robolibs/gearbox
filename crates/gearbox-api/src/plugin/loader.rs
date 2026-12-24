@@ -9,6 +9,9 @@ use bevy::prelude::*;
 use super::{GearboxBus, SimResetRequest, UsdAssetRoot};
 use crate::wire::*;
 
+mod motion;
+use motion::Motion;
+
 /// Machine-category loads waiting for the binary's loader, which also
 /// registers controller metadata.
 #[derive(Resource, Default)]
@@ -29,6 +32,7 @@ pub struct PendingLoadedUsd {
 struct LoadedUsdEntry {
     entity: Entity,
     signature: (String, Vec<(String, String, String)>),
+    motion: Option<Motion>,
 }
 
 #[derive(Resource, Default)]
@@ -38,6 +42,9 @@ struct LoaderState {
 }
 
 pub struct UsdLoaderPlugin;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ApplyUsdMotion;
 
 impl Plugin for UsdLoaderPlugin {
     fn build(&self, app: &mut App) {
@@ -50,7 +57,13 @@ impl Plugin for UsdLoaderPlugin {
                     serve_usd_loads,
                     instantiate_pending,
                     clear_on_reset,
-                    refresh_props,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    apply_motion.in_set(ApplyUsdMotion).before(bevy::transform::TransformSystems::Propagate),
+                    refresh_props.after(bevy::transform::TransformSystems::Propagate),
                 ),
             );
     }
@@ -92,6 +105,22 @@ fn refresh_props(
     objects.props = out;
 }
 
+fn apply_motion(
+    state: Res<LoaderState>,
+    clock: Option<Res<super::DrawClock>>,
+    mut roots: Query<(&mut Transform, &mut usd_bevy::instance::UsdInstanceTime)>,
+) {
+    let Some(now) = clock.and_then(|clock| clock.0) else { return };
+    for entry in state.entities.values() {
+        let Some(motion) = &entry.motion else { continue };
+        let Ok((mut transform, mut animation)) = roots.get_mut(entry.entity) else { continue };
+        let (xyz, yaw) = motion.pose(now);
+        transform.translation = xyz;
+        transform.rotation = Quat::from_rotation_y(yaw.to_radians());
+        animation.current = motion.time_code(now);
+    }
+}
+
 fn serve_usd_loads(
     mut commands: Commands,
     bus: Option<ResMut<GearboxBus>>,
@@ -102,6 +131,7 @@ fn serve_usd_loads(
     asset_root: Option<Res<UsdAssetRoot>>,
     live: &Entities,
     mut transforms: Query<&mut Transform>,
+    clock: Option<Res<super::DrawClock>>,
 ) {
     let Some(mut bus) = bus else { return };
     let state = state.as_mut();
@@ -164,17 +194,51 @@ fn serve_usd_loads(
             return Status::err(code::USAGE, "load needs a `path`");
         };
         let signature = (path.clone(), req.variants());
-        if state
-            .entities
-            .get(&id)
-            .is_some_and(|entry| entry.signature == signature)
+        let animation_time = req.props().get("animation_time");
+        let animation_time = match animation_time.as_deref().map(str::parse::<f64>).transpose() {
+            Ok(value) if value.is_none_or(f64::is_finite) => value,
+            _ => return Status::err(code::USAGE, "animation_time must be finite"),
+        };
+        let motion_request = req.props().get("motion_path");
+        let mut motion = match motion_request {
+            None => None,
+            Some(text) => {
+                let phase = req.props().get("motion_phase_zero").and_then(|v| v.parse::<f64>().ok());
+                match phase.and_then(|phase| Motion::parse(&text, phase)) {
+                    Some(motion) if clock.as_ref().is_some_and(|clock| clock.0.is_some()) => Some(motion),
+                    _ => return Status::err(code::USAGE, "motion_path needs ordered finite keys, motion_phase_zero and a sim clock"),
+                }
+            }
+        };
+        if let Some(entry) = state.entities.get_mut(&id).filter(|entry| entry.signature == signature
+            || (motion.is_some() && entry.signature.0 == signature.0))
         {
-            let entity = state.entities[&id].entity;
-            if let Ok(mut transform) = transforms.get_mut(entity) {
+            let entity = entry.entity;
+            if entry.signature != signature {
+                commands.entity(entity).insert(usd_bevy::instance::UsdInstanceOverrides {
+                    variants: signature.1.clone(),
+                    attributes: Vec::new(),
+                });
+                entry.signature = signature;
+            }
+            if let (Some(motion), Ok(transform), Some(now)) =
+                (motion.as_mut(), transforms.get(entity), clock.as_ref().and_then(|c| c.0))
+            {
+                motion.handoff(now, entry.motion.as_ref(), transform);
+            } else if let Ok(mut transform) = transforms.get_mut(entity) {
                 transform.translation.x = req.x;
                 transform.translation.z = req.z;
+                if req.props().get("update_height").as_deref() == Some("true") {
+                    transform.translation.y = req.y;
+                }
                 transform.rotation = Quat::from_rotation_y(req.yaw_deg.to_radians());
             }
+            if entry.motion.is_none() && motion.is_some() {
+                commands.entity(entity).insert(usd_bevy::instance::UsdInstanceTime { current: animation_time.unwrap_or(0.) });
+            } else if let Some(current) = animation_time.filter(|_| motion.is_none()) {
+                commands.entity(entity).insert(usd_bevy::instance::UsdInstanceTime { current });
+            }
+            entry.motion = motion;
             return Status::ok();
         }
         if let Some(entry) = state.entities.remove(&id) {
@@ -226,9 +290,12 @@ fn serve_usd_loads(
                 },
             ))
             .id();
+        if let Some(current) = animation_time.or_else(|| motion.as_ref().map(|_| 0.)) {
+            commands.entity(entity).insert(usd_bevy::instance::UsdInstanceTime { current });
+        }
         state
             .entities
-            .insert(id, LoadedUsdEntry { entity, signature });
+            .insert(id, LoadedUsdEntry { entity, signature, motion });
         Status::ok()
     });
     for ev in events {
