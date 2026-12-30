@@ -1,92 +1,77 @@
-# Environment
+<div align="center">
 
-`EnvironmentSettings` owns the scene-wide sun, indirect illumination, exposure,
-bloom, fog, and cloud configuration. `skybox/` integrates the actual runtime from
-[evroon/bevy-volumetric-clouds](https://github.com/evroon/bevy-volumetric-clouds),
-copied into `vendored/bevy-volumetric-clouds/` with its MIT license and pinned provenance.
+<h1>bevy_weather</h1>
 
-The old procedural cloud sphere is removed. The vendored renderer generates Perlin/Worley
-noise on the GPU, raymarches a volumetric cloud layer, evaluates self-shadowing and dual-lobe
-scattering, and composites the result behind scene geometry.
+<p><strong>Sun position by calendar and hour, daylight colour, atmospheric haze, volumetric clouds, dust, rain, and wind for Bevy.</strong></p>
 
-## Defaults
+<p>
+  <img alt="workspace" src="https://img.shields.io/badge/workspace-gearbox%20v0.1.0-2563eb?style=flat-square&labelColor=1e293b" />
+  <img alt="rust" src="https://img.shields.io/badge/rust-edition%202024-dea584?style=flat-square&labelColor=1e293b" />
+  <img alt="engine" src="https://img.shields.io/badge/engine-Bevy-222222?style=flat-square&labelColor=1e293b" />
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-16a34a?style=flat-square&labelColor=1e293b" />
+</p>
 
-- The default sun elevation preserves the accepted daylight: indirect intensity 3000,
-  exposure EV100 13.5, ambient fill, fog and bloom.
-- Clouds, the visible solar disk, shadows, fog, and indirect fill share the scene sun.
-- Cloud layer: 3800–5300 m, above the camera's 3000 m altitude limit.
-- 96 midpoint view-ray samples, 6 shadow samples, 55% base coverage with regional weather variation.
-- Half-viewport cloud rendering, capped at 1280 pixels wide; resizes with the viewport.
-- Cloud output explicitly uses linear filtering, independent of the host's nearest sampler.
-- Sub-sample cloud erosion fades toward its mean as ray steps/pixels grow larger.
-- Separate previous-frame history, discarded when the camera, projection, or sunlight changes.
-- Independent Worley feature coordinates and resolution-bounded noise octaves.
-- Warped, rotated multi-scale cloud shapes, regional coverage and variable cloud thickness.
-- Wind advection at (12, 0, 4) m/s on the real-time clock, plus slow internal detail evolution.
-  Cloud motion is independent of physics pause; temporal accumulation has a fixed real-time scale.
-- No extra sun, camera controls, or debug UI from the upstream examples.
+<p>
+  <a href="../../README.md">← Back to <code>gearbox</code></a> •
+  <a href="https://github.com/robolibs/gearbox">Repository</a>
+</p>
 
-`EnvironmentSettings.clouds` updates the active cloud renderer at runtime; `render_resolution`
-is maintained by the selected viewport and `render_scale` controls its scale. Resizing replaces
-the output, sky and history images together and refreshes the sky material's texture bindings.
-History is reused only after a successful matching camera/configuration/texture frame.
+</div>
 
-Terrain geometry, vegetation, field bounds, and wheel tracks remain independent of the sky.
-A mixed-field scene shares one environment.
+---
 
-## Sun
+## What is `bevy_weather`?
 
-`EnvironmentSettings.sun_position` is a direction toward the sun, not a local point light.
-Changing this resource at runtime updates the directional light, cloud lighting, sky palette,
-fog, ambient fill, and hemispherical environment map together. There is no automatic day cycle.
-The solar disk is approximately 0.53 degrees across, with HDR radiance and cloud occlusion.
+`bevy_weather` is a package in **`robolibs/gearbox`** that handles **sky, lighting, atmosphere, clouds, precipitation, and wind** for a Bevy scene — completely independent of the terrain underneath. It supports both **Earth** weather (including rain and soil moisture) and **Mars** skies (with optical dust depth `dust_tau`).
 
-`daylight.rs` approximates wavelength-dependent atmospheric attenuation using relative air
-mass: lower sun angles reduce illuminance and shift the direct light toward amber. Indirect
-light transitions through twilight without a sudden horizon switch; direct light switches
-off below the horizon. This is an artistic RGB atmosphere approximation, not spectral
-atmosphere integration or cloud-derived global illumination. Exposure remains fixed.
-The air-mass approximation follows Kasten–Young, also used by
-[Sandia PV_LIB](https://github.com/sandialabs/MATLAB_PV_LIB/blob/master/pvl_relativeairmass.m).
-RGB extinction coefficients and twilight palettes are artist-tuned.
-Sky fill stays at its daylight intensity down to four degrees of sun elevation, then
-fades through twilight independently of direct-beam attenuation. Its low-sun palette
-retains cool skylight rather than making every shadow dark orange.
+## Module Breakdown
 
-Launch overrides accept degrees; azimuth zero points toward +Z, 90 toward +X:
+| Module | Responsibility |
+| --- | --- |
+| `calendar.rs` | Planetary solar calendar and sun-angle calculation (`Planet`, `SolarCalendar`) |
+| `clouds/` | Volumetric cloud rendering and configuration (`CloudsConfig`) |
+| `daylight.rs` | Daylight color, illuminance, exposure, and sun-driven lighting updates |
+| `sky.rs` | Sky rendering helpers, camera look utilities, and opt-out marker (`WeatherOptOut`, `camera_look`, `sensor_camera_look`) |
+
+## Key Resource: `WeatherSettings`
+
+The central Bevy `Resource` controlling atmospheric and weather state:
+
+- **Solar & Sky:** `sky_kind` (`SkyKind`), `calendar` (`SolarCalendar`), `sun_override`, `sun_position`, `sun_color`, `illuminance`, `indirect_intensity`, `exposure_ev100`, `bloom_intensity`, `planet_from_site`
+- **Haze & Clouds:** `fog_color`, `haze_visibility_km`, `clouds` (`CloudsConfig`), `cloud_drift_mps`
+- **Wind:** `wind_heading_deg`, `wind_speed_mps`, `wind_gustiness`
+- **Mars Dust:** `dust_tau` (vertical optical depth: ~0.3–1 clear, 2–5 regional storm, ~10.8 global storm)
+- **Earth Surface Weather:** `precipitation` (0 dry to 1 heavy downpour), `soil_moisture` (0 dry to 1 saturated mud — couples into tyre grip and wheel rut depth)
+
+## Supported Planetary Calendars (`Planet`)
+
+| `Planet` | Mean Solar Day | Days per Year | Day Name |
+| --- | ---: | ---: | --- |
+| `Earth` *(default)* | `86,400.0 s` | `365` | `day` |
+| `Mars` | `88,775.244 s` | `669` (`668.5991` sols) | `sol` |
+| `Moon` | `2,551,442.9 s` | `13` (`12.3687`) | `lunar day` |
+
+## Render Layers
+
+| Constant | Value | Purpose |
+| --- | --- | --- |
+| `SKY_LAYER` | `2` | Cloud skybox planes drawn from the dedicated clouds camera image |
+| `LEAN_LAYER` | `3` | Lean views (sensor cameras) lit by a shadowless twin of the sun so shadow cascades only run for main views |
+
+## Key Public API
+
+- `WeatherSettings`, `SkyKind`, `Planet`, `SolarCalendar`, `CloudsConfig`
+- `WeatherOptOut`, `camera_look`, `sensor_camera_look`
+- `SKY_LAYER`, `LEAN_LAYER`
+- `pub mod clouds`
+
+## Usage
 
 ```sh
-GEARBOX_SUN_ELEVATION=8 GEARBOX_SUN_AZIMUTH=140 make run BACKEND=wayland
+cargo check -p bevy_weather
+cargo test -p bevy_weather
 ```
 
-Without overrides the solar calendar starts at 15:00 solar time on 21 June, latitude 52° N.
-Elevation overrides are clamped to -90..90;
-azimuth wraps at 360. Invalid/non-finite values use the defaults.
+## License
 
-## Environment panel
-
-The sun icon in the left ribbon opens **Environment**, also available in the command palette.
-All panels start closed; open Environment from its ribbon button. Controls update live:
-
-- Cloud cover: 0–100%, with Clear, Broken clouds and Overcast presets.
-- Time of day: 0–24 **solar hours**, not civil time or a timezone; noon is the highest sun.
-- Day of year: 1–365, with a month/day readout (non-leap calendar).
-- Latitude: −90° to +90°; defaults to 52° N.
-
-The calendar uses the approximate solar declination and hour-angle equations in
-[NOAA's solar position reference](https://gml.noaa.gov/grad/solcalc/solareqns.PDF).
-World +Z is north and +X is east. Date changes sun elevation, direction and daylight duration,
-not field crops or their materials. Sun direction drives sky, cloud lighting, fog and indirect
-fill together. High overcast also reduces scene direct sunlight with a global artistic factor;
-it is not spatial cloud-shadow sampling. The View light multiplier is applied after daylight.
-
-Launch sun overrides remain active until a calendar slider changes or **Use calendar** is
-pressed; cloud adjustments alone preserve them. Cloud drift runs on real time even with
-physics paused. Calendar time stays at the chosen hour. Controls are session-only.
-
-## Limits
-
-This is a ground-view cloud sky, not depth-aware flight through clouds. Cloud self-shadowing
-does not cast moving cloud shadows onto terrain, and the sun-tinted hemispherical indirect-light
-map is not regenerated from the clouds. These are upstream/integration limits, not extra
-atmospheric features claimed by this integration.
+MIT — inherited from the `gearbox` workspace (`workspace = true`).
